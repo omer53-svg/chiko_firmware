@@ -13,7 +13,8 @@
 namespace {
 
 const char LOG_TAG[] = "SETTINGS";
-const uint8_t SETTINGS_VERSION = 6;
+const uint8_t SETTINGS_VERSION = 7;
+const uint8_t SETTINGS_V6_VERSION = 6;
 const uint8_t SETTINGS_V5_VERSION = 5;
 const uint8_t SETTINGS_V4_VERSION = 4;
 const uint8_t SETTINGS_V3_VERSION = 3;
@@ -76,6 +77,30 @@ struct LegacyStoredSettingsV5 {
   LegacyChikoSettingsV5 settings;
 };
 
+struct LegacyChikoSettingsV6 {
+  char robotName[33];
+  char apPassword[64];
+  char stationSsid[33];
+  char stationPassword[64];
+  int16_t timezoneOffsetMinutes;
+  int16_t daylightOffsetMinutes;
+  float batteryMinVoltage;
+  uint16_t maxJointSpeedDegreesPerSecond;
+  uint8_t jointMaxAngles[4];
+  uint8_t wifiBootMode;
+  uint8_t captivePortalEnabled;
+  uint8_t powerButtonStopEnabled;
+  uint8_t powerButtonSleepEnabled;
+  uint8_t powerButtonOffHoldSeconds;
+  uint8_t powerButtonOnHoldSeconds;
+  uint16_t servoIdleSeconds;
+};
+
+struct LegacyStoredSettingsV6 {
+  uint8_t version;
+  LegacyChikoSettingsV6 settings;
+};
+
 struct LegacyChikoSettings {
   char robotName[33];
   char apPassword[64];
@@ -127,10 +152,8 @@ void makeDefaultSettings(ChikoSettings* settings) {
            wifi_SSID);
   snprintf(settings->stationPassword, sizeof(settings->stationPassword), "%s",
            wifi_PASS);
-  settings->timezoneOffsetMinutes =
-      static_cast<int16_t>(GMT_OFFSET_SEC / 60);
-  settings->daylightOffsetMinutes =
-      static_cast<int16_t>(DAY_LIGHT_OFFSET_SEC / 60);
+  snprintf(settings->timeZone, sizeof(settings->timeZone), "%s",
+           "Europe/Amsterdam");
   settings->batteryMinVoltage = BATTERY_MIN_VOLTAGE;
   settings->maxJointSpeedDegreesPerSecond =
       DEFAULT_JOINT_SPEED_LIMIT_DEGREES_PER_SECOND;
@@ -153,8 +176,6 @@ void copyLegacySettings(const LegacySettings& legacy,
          sizeof(settings->stationSsid));
   memcpy(settings->stationPassword, legacy.stationPassword,
          sizeof(settings->stationPassword));
-  settings->timezoneOffsetMinutes = legacy.timezoneOffsetMinutes;
-  settings->daylightOffsetMinutes = legacy.daylightOffsetMinutes;
   settings->batteryMinVoltage = legacy.batteryMinVoltage;
   settings->maxJointSpeedDegreesPerSecond =
       legacy.maxJointSpeedDegreesPerSecond;
@@ -166,6 +187,69 @@ void copyLegacySettings(const LegacySettings& legacy,
   settings->powerButtonSleepEnabled = legacy.powerButtonSleepEnabled;
   settings->powerButtonOffHoldSeconds = legacy.powerButtonHoldSeconds;
   settings->powerButtonOnHoldSeconds = 1;
+}
+
+void migrateLegacyTimeZone(int16_t offsetMinutes, int16_t daylightMinutes,
+                           char* timeZone, size_t capacity) {
+  struct LegacyZone {
+    int16_t offsetMinutes;
+    int16_t daylightMinutes;
+    const char* name;
+  };
+  static const LegacyZone commonZones[] = {
+      {60, 60, "Europe/Amsterdam"},
+      {120, 60, "Asia/Jerusalem"},
+      {0, 60, "Europe/London"},
+      {-300, 60, "America/New_York"},
+      {-360, 60, "America/Chicago"},
+      {-420, 60, "America/Denver"},
+      {-480, 60, "America/Los_Angeles"},
+      {600, 60, "Australia/Sydney"},
+      {570, 60, "Australia/Adelaide"},
+      {330, 0, "Asia/Kolkata"},
+      {345, 0, "Asia/Kathmandu"},
+      {480, 0, "Asia/Shanghai"},
+  };
+  for (const LegacyZone& zone : commonZones) {
+    if (zone.offsetMinutes == offsetMinutes &&
+        zone.daylightMinutes == daylightMinutes) {
+      snprintf(timeZone, capacity, "%s", zone.name);
+      return;
+    }
+  }
+
+  const int16_t totalOffset = offsetMinutes + daylightMinutes;
+  if (totalOffset == 0) {
+    snprintf(timeZone, capacity, "%s", "UTC");
+    return;
+  }
+  if (totalOffset < -720 || totalOffset > 840) {
+    snprintf(timeZone, capacity, "%s", "UTC");
+    return;
+  }
+  const int16_t absoluteOffset = totalOffset < 0 ? -totalOffset : totalOffset;
+  snprintf(timeZone, capacity, "UTC%c%02d:%02d",
+           totalOffset < 0 ? '-' : '+', absoluteOffset / 60,
+           absoluteOffset % 60);
+}
+
+bool isValidTimeZoneName(const char* value) {
+  const size_t length = boundedLength(value, 64);
+  if (length == 0 || length >= 64) {
+    return false;
+  }
+  for (size_t index = 0; index < length; ++index) {
+    const char character = value[index];
+    if (!((character >= 'A' && character <= 'Z') ||
+          (character >= 'a' && character <= 'z') ||
+          (character >= '0' && character <= '9') || character == '_' ||
+          character == '/' || character == '+' || character == '-' ||
+          character == ':')) {
+      return false;
+    }
+  }
+  return value[0] != '/' && value[length - 1] != '/' &&
+         strstr(value, "..") == nullptr;
 }
 
 bool isValidRobotName(const char* value) {
@@ -206,10 +290,7 @@ bool isValidSettings(const ChikoSettings& settings) {
       ssidLength == 0 || ssidLength >= sizeof(settings.stationSsid) ||
       !isValidPassword(settings.stationPassword,
                        sizeof(settings.stationPassword), true) ||
-      settings.timezoneOffsetMinutes < -720 ||
-      settings.timezoneOffsetMinutes > 840 ||
-      settings.daylightOffsetMinutes < -120 ||
-      settings.daylightOffsetMinutes > 120 ||
+      !isValidTimeZoneName(settings.timeZone) ||
       !isfinite(settings.batteryMinVoltage) ||
       settings.batteryMinVoltage < 2.5f ||
       settings.batteryMinVoltage > 4.2f ||
@@ -269,21 +350,68 @@ bool initializeChikoSettings(void) {
     if (readStored && stored.version == SETTINGS_VERSION &&
         isValidSettings(stored.settings)) {
       loaded = stored.settings;
+    } else {
+      chikoLog(LOG_TAG, "Stored settings are invalid; using built-in defaults.");
+    }
+  } else if (storedSize == sizeof(LegacyStoredSettingsV6)) {
+    LegacyStoredSettingsV6 stored = {};
+    const bool readStored =
+        preferences.getBytes(SETTINGS_KEY, &stored, sizeof(stored)) ==
+        sizeof(stored);
+    if (readStored && stored.version == SETTINGS_V6_VERSION) {
+      ChikoSettings migrated = {};
+      makeDefaultSettings(&migrated);
+      memcpy(migrated.robotName, stored.settings.robotName,
+             sizeof(migrated.robotName));
+      memcpy(migrated.apPassword, stored.settings.apPassword,
+             sizeof(migrated.apPassword));
+      memcpy(migrated.stationSsid, stored.settings.stationSsid,
+             sizeof(migrated.stationSsid));
+      memcpy(migrated.stationPassword, stored.settings.stationPassword,
+             sizeof(migrated.stationPassword));
+      migrated.batteryMinVoltage = stored.settings.batteryMinVoltage;
+      migrated.maxJointSpeedDegreesPerSecond =
+          stored.settings.maxJointSpeedDegreesPerSecond;
+      memcpy(migrated.jointMaxAngles, stored.settings.jointMaxAngles,
+             sizeof(migrated.jointMaxAngles));
+      migrated.wifiBootMode = stored.settings.wifiBootMode;
+      migrated.captivePortalEnabled = stored.settings.captivePortalEnabled;
+      migrated.powerButtonStopEnabled =
+          stored.settings.powerButtonStopEnabled;
+      migrated.powerButtonSleepEnabled =
+          stored.settings.powerButtonSleepEnabled;
+      migrated.powerButtonOffHoldSeconds =
+          stored.settings.powerButtonOffHoldSeconds;
+      migrated.powerButtonOnHoldSeconds =
+          stored.settings.powerButtonOnHoldSeconds;
+      migrated.servoIdleSeconds = stored.settings.servoIdleSeconds;
+      migrateLegacyTimeZone(stored.settings.timezoneOffsetMinutes,
+                            stored.settings.daylightOffsetMinutes,
+                            migrated.timeZone, sizeof(migrated.timeZone));
+      if (isValidSettings(migrated)) {
+        loaded = migrated;
+        migratedSettings = true;
+      } else {
+        chikoLog(LOG_TAG, "Version 6 settings are invalid; using defaults.");
+      }
     } else if (readStored && stored.version == SETTINGS_V5_VERSION) {
       LegacyStoredSettingsV5 legacy = {};
       memcpy(&legacy, &stored, sizeof(legacy));
       ChikoSettings migrated = {};
       makeDefaultSettings(&migrated);
       copyLegacySettings(legacy.settings, &migrated);
+      migrateLegacyTimeZone(legacy.settings.timezoneOffsetMinutes,
+                            legacy.settings.daylightOffsetMinutes,
+                            migrated.timeZone, sizeof(migrated.timeZone));
       migrated.servoIdleSeconds = legacy.settings.servoIdleSeconds;
       if (isValidSettings(migrated)) {
         loaded = migrated;
         migratedSettings = true;
       } else {
-        chikoLog(LOG_TAG, "Legacy settings are invalid; using built-in defaults.");
+        chikoLog(LOG_TAG, "Version 5 settings are invalid; using defaults.");
       }
     } else {
-      chikoLog(LOG_TAG, "Stored settings are invalid; using built-in defaults.");
+      chikoLog(LOG_TAG, "Version 6 settings are invalid; using defaults.");
     }
   } else if (storedSize == sizeof(LegacyStoredSettingsV4)) {
     LegacyStoredSettingsV4 stored = {};
@@ -304,6 +432,9 @@ bool initializeChikoSettings(void) {
       ChikoSettings migrated = {};
       makeDefaultSettings(&migrated);
       copyLegacySettings(stored.settings, &migrated);
+      migrateLegacyTimeZone(stored.settings.timezoneOffsetMinutes,
+                            stored.settings.daylightOffsetMinutes,
+                            migrated.timeZone, sizeof(migrated.timeZone));
       if (stored.version == SETTINGS_V3_VERSION &&
           migrated.maxJointSpeedDegreesPerSecond <
               MIN_JOINT_SPEED_DEGREES_PER_SECOND) {
@@ -338,8 +469,9 @@ bool initializeChikoSettings(void) {
              sizeof(loaded.stationSsid));
       memcpy(loaded.stationPassword, stored.settings.stationPassword,
              sizeof(loaded.stationPassword));
-      loaded.timezoneOffsetMinutes = stored.settings.timezoneOffsetMinutes;
-      loaded.daylightOffsetMinutes = stored.settings.daylightOffsetMinutes;
+      migrateLegacyTimeZone(stored.settings.timezoneOffsetMinutes,
+                            stored.settings.daylightOffsetMinutes,
+                            loaded.timeZone, sizeof(loaded.timeZone));
       loaded.batteryMinVoltage = stored.settings.batteryMinVoltage;
       loaded.maxJointSpeedDegreesPerSecond =
           static_cast<uint16_t>(
@@ -378,8 +510,9 @@ bool initializeChikoSettings(void) {
              sizeof(loaded.stationSsid));
       memcpy(loaded.stationPassword, stored.settings.stationPassword,
              sizeof(loaded.stationPassword));
-      loaded.timezoneOffsetMinutes = stored.settings.timezoneOffsetMinutes;
-      loaded.daylightOffsetMinutes = stored.settings.daylightOffsetMinutes;
+      migrateLegacyTimeZone(stored.settings.timezoneOffsetMinutes,
+                            stored.settings.daylightOffsetMinutes,
+                            loaded.timeZone, sizeof(loaded.timeZone));
       loaded.batteryMinVoltage = stored.settings.batteryMinVoltage;
       if (isValidSettings(loaded)) {
         migratedSettings = true;
@@ -461,8 +594,7 @@ bool resetChikoSettings(void) {
   }
 
   memcpy(settings.robotName, defaults.robotName, sizeof(settings.robotName));
-  settings.timezoneOffsetMinutes = defaults.timezoneOffsetMinutes;
-  settings.daylightOffsetMinutes = defaults.daylightOffsetMinutes;
+  memcpy(settings.timeZone, defaults.timeZone, sizeof(settings.timeZone));
   settings.batteryMinVoltage = defaults.batteryMinVoltage;
   settings.maxJointSpeedDegreesPerSecond =
       defaults.maxJointSpeedDegreesPerSecond;

@@ -86,8 +86,9 @@ const canIndex = `auth != null && auth.uid === $uid && ((newData.val() === true 
 const settings = [
   "(!newData.child('robotName').exists() || (newData.child('robotName').isString() && newData.child('robotName').val().length <= 32 && newData.child('robotName').val().matches(/^[A-Za-z0-9 _-]*[A-Za-z0-9_-][A-Za-z0-9 _-]*$/)))",
   `(!newData.child('servoIdleSeconds').exists() || (${number("servoIdleSeconds", 1, 3600)}))`,
-  number("timezoneOffsetMinutes", -720, 840),
-  number("daylightOffsetMinutes", -120, 120),
+  `(!newData.child('timeZone').exists() || (newData.child('timeZone').isString() && newData.child('timeZone').val().length <= 63 && (newData.child('timeZone').val() === 'UTC' || newData.child('timeZone').val().matches(/^UTC[+-](0[0-9]|1[0-3]):[0-5][0-9]$/) || newData.child('timeZone').val().matches(/^UTC[+-]14:00$/) || newData.child('timeZone').val().matches(/^[A-Za-z0-9_+-]+(\\/[A-Za-z0-9_+-]+)*$/))))`,
+  `(!newData.child('timezoneOffsetMinutes').exists() || (${number("timezoneOffsetMinutes", -720, 840)}))`,
+  `(!newData.child('daylightOffsetMinutes').exists() || (${number("daylightOffsetMinutes", -120, 120)}))`,
   `newData.child('batteryMinVoltage').isNumber() && newData.child('batteryMinVoltage').val() >= 2.5 && newData.child('batteryMinVoltage').val() <= 4.2`,
   number("maxJointSpeedDegreesPerSecond", 100, 720),
   `((${number("powerButtonOffHoldSeconds", 1, 30)} && ${number("powerButtonOnHoldSeconds", 1, 30)}) || (${number("powerButtonHoldSeconds", 1, 30)}))`,
@@ -224,8 +225,9 @@ const profile = {
   ".read": "auth != null && auth.uid === $uid",
   ".write": "auth != null && auth.uid === $uid && newData.exists()",
   ".validate": "newData.hasChildren(['screenName','avatar'])",
-  "$field": {".validate": "$field === 'screenName' || $field === 'avatar'"},
+  "$field": {".validate": "$field === 'screenName' || $field === 'avatar' || $field === 'developerMode'"},
   screenName: {".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 32"},
+  developerMode: {".validate": "newData.isBoolean()"},
   avatar: profileAvatar,
 };
 const rules = {rules: {

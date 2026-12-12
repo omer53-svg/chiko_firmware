@@ -9,6 +9,10 @@
 
 #include <chiko_BMA250.h>
 
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+#include <freertos/task.h>
+
 // I2C address and register definitions for BMA250
 #define BMA250_I2C_ADDR           0x18
 // Register addresses
@@ -46,87 +50,107 @@
 
 // Global state for tap detection
 TapFace LastTap = NONE; ///< Last detected tap face
-bool FLAG_DoubleTap = false; ///< Flag set by interrupt when double tap is detected
+static TaskHandle_t doubleTapTaskHandle = nullptr;
+static QueueHandle_t doubleTapActionQueue = nullptr;
 
 
 /**
  * @brief Interrupt service routine for double tap event.
- * Sets the double tap flag to true.
+ * Wakes the sensor task to read and queue the detected tap face.
  */
 void BMA250_INIT_EVENT(void){
-  FLAG_DoubleTap = true;
+  BaseType_t higherPriorityTaskWoken = pdFALSE;
+  if (doubleTapTaskHandle != nullptr) {
+    vTaskNotifyGiveFromISR(doubleTapTaskHandle, &higherPriorityTaskWoken);
+    if (higherPriorityTaskWoken == pdTRUE) {
+      portYIELD_FROM_ISR(higherPriorityTaskWoken);
+    }
+  }
 }
 
 /**
- * @brief FreeRTOS task to handle double tap events and call user actions.
+ * @brief Dispatches tap callbacks outside the sensor task's small stack.
  * @param param Pointer to BMA250 object.
  */
-void DoubleTapTask(void* param){
+static void DoubleTapActionTask(void* param) {
   BMA250 *obj = (BMA250*) param;
-  Serial.println("BMA250 DoupleTap Task Started! ");
-  uint8_t intrupt_direction = 0;
-  while(1){
-    if (FLAG_DoubleTap){
-      FLAG_DoubleTap = false;
-      // Determine which face was tapped based on interrupt direction
-      switch (intrupt_direction) {
-        case 0b11000000:
-          LastTap = TOP;
-          if (obj->TopAction != NULL){
-            obj->TopAction();
-          }
-          Serial.println("DoubleTap: Top");
-          break;
-        
-        case 0b10100000:
-          LastTap = FRONT;
-          if (obj->FrontAction != NULL){
-            obj->FrontAction();
-          }
-          Serial.println("DoubleTap: Front");
-          break;
-        
-        case 0b00010000:
-          LastTap = LEFT;
-          if (obj->LeftAction != NULL){
-            obj->LeftAction();
-          }
-          Serial.println("DoubleTap: Left");
-          break;
-        
-        case 0b10010000:
-          LastTap = RIGHT;
-          if (obj->RightAction != NULL){
-            obj->RightAction();
-          }
-          Serial.println("DoubleTap: Right");
-          break;
-        
-        case 0b01000000:
-          LastTap = BOTTOM;
-          if (obj->BottomAction != NULL){
-            obj->BottomAction();
-          }
-          Serial.println("DoubleTap: Bottom");
-          break;
-
-        case 0b00100000:
-          LastTap = BACK;
-          if (obj->BackAction != NULL){
-            obj->BackAction();
-          }
-          Serial.println("DoubleTap: Back");
-          break;
-
-        default:
-          LastTap = NONE;
-          Serial.print("DoubleTap: ??, INT_STATUS_2 = ");
-          Serial.println(intrupt_direction);
-          break;
-      }
+  Serial.println("BMA250 DoubleTap Action Task Started!");
+  TapFace face;
+  while (true) {
+    if (xQueueReceive(doubleTapActionQueue, &face, portMAX_DELAY) != pdTRUE) {
+      continue;
     }
-    intrupt_direction = obj->readRegister(BMA250_REG_INT_STATUS_2);
-    delay(50);
+    switch (face) {
+      case TOP:
+        if (obj->TopAction != NULL) obj->TopAction();
+        Serial.println("DoubleTap: Top");
+        break;
+      case FRONT:
+        if (obj->FrontAction != NULL) obj->FrontAction();
+        Serial.println("DoubleTap: Front");
+        break;
+      case LEFT:
+        if (obj->LeftAction != NULL) obj->LeftAction();
+        Serial.println("DoubleTap: Left");
+        break;
+      case RIGHT:
+        if (obj->RightAction != NULL) obj->RightAction();
+        Serial.println("DoubleTap: Right");
+        break;
+      case BOTTOM:
+        if (obj->BottomAction != NULL) obj->BottomAction();
+        Serial.println("DoubleTap: Bottom");
+        break;
+      case BACK:
+        if (obj->BackAction != NULL) obj->BackAction();
+        Serial.println("DoubleTap: Back");
+        break;
+      default:
+        break;
+    }
+  }
+}
+
+/**
+ * @brief Reads tap direction after an interrupt and queues callback dispatch.
+ * @param param Pointer to BMA250 object.
+ */
+static void DoubleTapTask(void* param) {
+  BMA250 *obj = (BMA250*) param;
+  Serial.println("BMA250 DoubleTap Sensor Task Started!");
+  while (true) {
+    ulTaskNotifyTake(pdFALSE, portMAX_DELAY);
+    const uint8_t direction = obj->readRegister(BMA250_REG_INT_STATUS_2);
+    TapFace face = NONE;
+    switch (direction) {
+      case 0b11000000:
+        face = TOP;
+        break;
+      case 0b10100000:
+        face = FRONT;
+        break;
+      case 0b00010000:
+        face = LEFT;
+        break;
+      case 0b10010000:
+        face = RIGHT;
+        break;
+      case 0b01000000:
+        face = BOTTOM;
+        break;
+      case 0b00100000:
+        face = BACK;
+        break;
+      default:
+        Serial.print("DoubleTap: ??, INT_STATUS_2 = ");
+        Serial.println(direction);
+        break;
+    }
+    LastTap = face;
+    if (face != NONE &&
+        xQueueSend(doubleTapActionQueue, &face, pdMS_TO_TICKS(50)) != pdTRUE) {
+      Serial.println("DoubleTap action queue is full; tap event dropped.");
+    }
   }
 }
 
@@ -259,7 +283,6 @@ void BMA250::attachDoubleTapToAction(TapFace face, void (*action)()){
  */
 void BMA250::initialize(void) { 
   pinMode(BMA250_INT_PIN, INPUT); // BMA250 is configured at active high
-  attachInterrupt(BMA250_INT_PIN, BMA250_INIT_EVENT, FALLING);
 
   // Initialize sensor
   Wire.begin(); // SDA = GPIO21, SCL = GPIO22 by default on ESP32
@@ -304,8 +327,33 @@ void BMA250::initialize(void) {
   // Map the interrupt to INT1
   writeRegister(BMA250_REG_INT_MAP_0, B00010000); // Mapped for double tap
   
-  // Start the double tap task
-  xTaskCreate(DoubleTapTask,"Double Tap Task",2048,this,1,NULL);
+  doubleTapActionQueue = xQueueCreate(4, sizeof(TapFace));
+  if (doubleTapActionQueue == nullptr) {
+    Serial.println("Could not create the double-tap action queue.");
+    return;
+  }
+
+  TaskHandle_t actionTaskHandle = nullptr;
+  if (xTaskCreate(DoubleTapActionTask, "Double Tap Actions", 8192, this, 1,
+                  &actionTaskHandle) != pdPASS) {
+    vQueueDelete(doubleTapActionQueue);
+    doubleTapActionQueue = nullptr;
+    Serial.println("Could not create the double-tap action task.");
+    return;
+  }
+
+  if (xTaskCreate(DoubleTapTask, "Double Tap Sensor", 2048, this, 1,
+                  &doubleTapTaskHandle) != pdPASS) {
+    vTaskDelete(actionTaskHandle);
+    doubleTapTaskHandle = nullptr;
+    vQueueDelete(doubleTapActionQueue);
+    doubleTapActionQueue = nullptr;
+    Serial.println("Could not create the double-tap sensor task.");
+    return;
+  }
+
+  attachInterrupt(digitalPinToInterrupt(BMA250_INT_PIN), BMA250_INIT_EVENT,
+                  FALLING);
 }
   
 

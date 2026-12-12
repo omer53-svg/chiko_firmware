@@ -122,7 +122,7 @@ test("direct rules enforce invitations, ownership, and atomic face revisions", {
     {...action})).status, 401);
   assert.equal((await request(`${p}/config/actions/2`, member, "PUT",
     {...action, name: "Bad", loop: [{type: "joint", target: 0, angle: 91, speed: 20, blocking: true}]})).status, 401);
-  const updatedSettings = {timezoneOffsetMinutes: 0, daylightOffsetMinutes: 0, batteryMinVoltage: 3.3,
+  const updatedSettings = {timeZone: "Europe/London", batteryMinVoltage: 3.3,
     maxJointSpeedDegreesPerSecond: 300, jointMaxAngles: [30, 90, 90, 90],
     powerButtonStopEnabled: true, powerButtonSleepEnabled: true,
     powerButtonOffHoldSeconds: 3, powerButtonOnHoldSeconds: 1};
@@ -132,6 +132,7 @@ test("direct rules enforce invitations, ownership, and atomic face revisions", {
   assert.equal((await request(`${p}/config/settings`, member, "PUT", newSettings)).status, 401);
   for (const invalid of [
     {robotName: "   "}, {robotName: "Bad!"}, {robotName: "a".repeat(33)},
+    {timeZone: "Not/A_Zone"}, {timeZone: "UTC+14:30"},
     {servoIdleSeconds: 0}, {servoIdleSeconds: 3601}, {servoIdleSeconds: 1.5},
     {powerButtonOffHoldSeconds: 0}, {powerButtonOnHoldSeconds: 31},
   ]) {
@@ -234,7 +235,6 @@ test("direct rules enforce invitations, ownership, and atomic face revisions", {
   assert.equal((await request(`${p}/config`, member)).status, 401);
   assert.equal((await request(`${p}/config/actions/1`, member, "PUT", action)).status, 401);
 });
-
 test("a new robot can initialize existing local actions and Acts", {skip: !host}, async () => {
   await loadDatabaseRules(host, namespace);
   const id = "initialrobot0123456789012";
@@ -246,7 +246,7 @@ test("a new robot can initialize existing local actions and Acts", {skip: !host}
   assert.equal(reset.status, 200);
   assert.equal((await request(`${p}/deviceUid`, bot, "PUT", id)).status, 200);
   const config = {
-    settings: {timezoneOffsetMinutes: 0, daylightOffsetMinutes: 0, batteryMinVoltage: 3.3,
+    settings: {timeZone: "Europe/London", batteryMinVoltage: 3.3,
       maxJointSpeedDegreesPerSecond: 300, jointMaxAngles: [90, 90, 90, 90],
       powerButtonStopEnabled: true, powerButtonSleepEnabled: true,
       powerButtonOffHoldSeconds: 3, powerButtonOnHoldSeconds: 1},
@@ -359,6 +359,7 @@ test("user profiles are private and validate avatar options", {skip: !host}, asy
   const path = `users/${uid}/profile`;
   const profile = {
     screenName: "Chiko Maker",
+    developerMode: true,
     avatar: {
       skinTone: "warm", hairStyle: "curly", hairColor: "blue",
       eyeColor: "green", accessory: "glasses", background: "mint",
@@ -376,5 +377,8 @@ test("user profiles are private and validate avatar options", {skip: !host}, asy
   })).status, 401);
   assert.equal((await request(path, owner, "PUT", {
     ...profile, screenName: "x".repeat(33),
+  })).status, 401);
+  assert.equal((await request(path, owner, "PUT", {
+    ...profile, developerMode: "yes",
   })).status, 401);
 });

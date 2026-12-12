@@ -48,6 +48,47 @@ class FirmwareArtifactsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "does not match"):
                 publish_firmware(root, build, "r", "b202612100001")
 
+    def test_retains_five_images_and_writes_historical_manifests(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            firmware_dir = root / "WebServer" / "public" / "firmware" / "alpha"
+            firmware_dir.mkdir(parents=True)
+            for sequence in range(1, 8):
+                version = "a20261210{:04d}".format(sequence)
+                (firmware_dir / (version + ".bin")).write_bytes(
+                    ("old firmware " + str(sequence)).encode())
+            beta_dir = root / "WebServer" / "public" / "firmware" / "beta"
+            beta_dir.mkdir(parents=True)
+            for sequence in range(1, 8):
+                version = "b20261210{:04d}".format(sequence)
+                (beta_dir / (version + ".bin")).write_bytes(
+                    ("beta firmware " + str(sequence)).encode())
+
+            build = root / "build"
+            build.mkdir()
+            (build / "firmware.bin").write_bytes(b"new firmware")
+            published = publish_firmware(root, build, "a", "a202612120001")
+
+            retained = sorted(path.stem for path in firmware_dir.glob("*.bin"))
+            self.assertEqual(len(retained), 5)
+            self.assertIn(published["version"], retained)
+            history = json.loads((firmware_dir / "history.json").read_text())
+            self.assertEqual(len(history), 5)
+            self.assertEqual(
+                [item["version"] for item in history],
+                sorted(retained, reverse=True),
+            )
+            for item in history:
+                self.assertEqual(
+                    json.loads((firmware_dir / (item["version"] + ".json")).read_text()),
+                    item,
+                )
+            self.assertFalse((firmware_dir / "a202612100001.bin").exists())
+            self.assertFalse((firmware_dir / "a202612100001.json").exists())
+            self.assertEqual(len(list(beta_dir.glob("*.bin"))), 5)
+            self.assertEqual(
+                len(json.loads((beta_dir / "history.json").read_text())), 5)
+
     def test_build_hook_accepts_scons_keyword_arguments(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

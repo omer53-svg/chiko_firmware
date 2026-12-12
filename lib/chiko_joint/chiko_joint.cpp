@@ -259,6 +259,8 @@ void setAllJointsBaseSpeed(float BaseSpeed){
 
 
 void static processJointMovement(void *param) {
+  const TickType_t updatePeriod = pdMS_TO_TICKS(JOINT_UPDATE_RATE);
+  TickType_t nextUpdate = xTaskGetTickCount();
   while (1) {
     Joint *obj;
     obj = (Joint *)param;
@@ -285,7 +287,7 @@ void static processJointMovement(void *param) {
     }
     // Serial.printf("SP: %.2f,\t CA: %.2f,\t S: %.2f\n",JASP,JA,JASPEED);
     obj->ServoWrite(JA);
-    delay(JOINT_UPDATE_RATE);
+    vTaskDelayUntil(&nextUpdate, updatePeriod);
   }
 }
 
@@ -369,8 +371,9 @@ void Joint::startMovementTask(int JointPort) {
   sprintf(taskName,"Joint Movement Task:%d",JointPort);
   // Creating indipendent tasks
   Serial.printf("init_joint GPIO %d: creating movement task\n", JointPort);
-  const BaseType_t taskResult =
-      xTaskCreate(processJointMovement, taskName, 5000, this, JOINT_TASK_PRIORITY, NULL);
+  // Keep periodic motion ticks on core 1 so they don't delay network work on core 0.
+  const BaseType_t taskResult = xTaskCreatePinnedToCore(
+      processJointMovement, taskName, 5000, this, JOINT_TASK_PRIORITY, NULL, 1);
   Serial.printf("init_joint GPIO %d: task creation %s (result %d)\n", JointPort,
                 taskResult == pdPASS ? "succeeded" : "failed", static_cast<int>(taskResult));
 }

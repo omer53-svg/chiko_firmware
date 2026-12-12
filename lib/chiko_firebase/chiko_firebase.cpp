@@ -8,10 +8,10 @@
 #include <Preferences.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include <time.h>
 
-#include <memory>
-#include <new>
 #include <string.h>
 #include <stdlib.h>
 
@@ -38,12 +38,13 @@ const char LOG_TAG[] = "FIREBASE";
 const char FIREBASE_PREFERENCES_NAMESPACE[] = "chikoFirebase";
 const char PENDING_COMMAND_KEY[] = "pendingCommand";
 const char PENDING_STOP_KEY[] = "pendingStop";
-const uint32_t COMMAND_POLL_INTERVAL_MS = 2500;
+const uint32_t COMMAND_POLL_INTERVAL_MS = 1000;
 const uint32_t STREAM_RETRY_INTERVAL_MS = 5000;
 const uint32_t CONFIG_POLL_INTERVAL_MS = 30000;
 const uint32_t STATE_PUBLISH_INTERVAL_MS = 15000;
 const uint32_t FACE_POLL_INTERVAL_MS = 30000;
 const uint32_t FACE_STEP_INTERVAL_MS = 1000;
+SemaphoreHandle_t httpsRequestMutex = nullptr;
 char robotIdForDisplay[40] = {};
 portMUX_TYPE robotIdMux = portMUX_INITIALIZER_UNLOCKED;
 // WR1 reduces peak verification memory; keep the roots for other Google chains.
@@ -419,6 +420,11 @@ String databaseUrl(const String& path) {
 bool request(const char* method, const String& url, const String& body,
              String* responseBody, int* statusCode,
              const char* contentType = "application/json") {
+  ChikoHttpsRequestLock httpsLock;
+  if (!httpsLock.acquired()) {
+    chikoLog(LOG_TAG, "Could not acquire the HTTPS request lock.");
+    return false;
+  }
   FirebaseSecureClient client;
   client.setCACert(ROOT_CA);
   HTTPClient http;
@@ -858,6 +864,15 @@ void finishPendingCommand(PendingCommand& pending) {
   if (&pending == &pendingStop && !cancelStartsBeforeStop()) return;
   if (!databaseRequest("PUT", robotPath(String("/results/") + pending.id),
                        pending.result, nullptr)) {
+    if (pending.postCommand != nullptr &&
+        strcmp(pending.postCommand, "updateFirmware") == 0 &&
+        commandCompletionHandler != nullptr) {
+      const char* postCommand = pending.postCommand;
+      pending.postCommand = nullptr;
+      chikoLog(LOG_TAG,
+               "Starting accepted firmware update despite result upload failure.");
+      commandCompletionHandler(postCommand);
+    }
     chikoLog(LOG_TAG, "Could not publish command result; retrying without re-execution.");
     return;
   }
@@ -1003,6 +1018,11 @@ bool commandStreamNeedsMaintenance() {
 }
 
 CommandStreamResult readCommandStream(String& eventName, String& eventData) {
+  ChikoHttpsRequestLock httpsLock;
+  if (!httpsLock.acquired()) {
+    chikoLog(LOG_TAG, "Could not acquire the HTTPS request lock for command stream.");
+    return CommandStreamResult::Retry;
+  }
   FirebaseSecureClient client;
   client.setCACert(ROOT_CA);
   HTTPClient http;
@@ -1057,12 +1077,7 @@ CommandStreamResult readCommandStream(String& eventName, String& eventData) {
     chikoLog(LOG_TAG, "Firebase command stream uses unsupported transfer encoding.");
     return CommandStreamResult::Retry;
   }
-  std::unique_ptr<FirebaseStreamParser> parser(
-      new (std::nothrow) FirebaseStreamParser(transferEncoding == "chunked"));
-  if (!parser) {
-    chikoLog(LOG_TAG, "Not enough memory for Firebase command stream.");
-    return CommandStreamResult::Retry;
-  }
+  FirebaseStreamParser parser(transferEncoding == "chunked");
   NetworkClient* stream = http.getStreamPtr();
   if (stream == nullptr) {
     chikoLog(LOG_TAG, "Firebase command stream is unavailable.");
@@ -1080,7 +1095,7 @@ CommandStreamResult readCommandStream(String& eventName, String& eventData) {
       if (character < 0) break;
       lastData = millis();
       const FirebaseStreamParser::Result result =
-          parser->feed(static_cast<char>(character));
+          parser.feed(static_cast<char>(character));
       if (result == FirebaseStreamParser::Result::Invalid ||
           result == FirebaseStreamParser::Result::End) {
         chikoLog(LOG_TAG, "Firebase command stream ended or exceeded its buffer.");
@@ -1088,7 +1103,7 @@ CommandStreamResult readCommandStream(String& eventName, String& eventData) {
       }
       if (result != FirebaseStreamParser::Result::Event) continue;
 
-      const char* type = parser->event();
+      const char* type = parser.event();
       if (strcmp(type, "auth_revoked") == 0) {
         chikoLog(LOG_TAG, "Firebase command stream authentication expired.");
         return CommandStreamResult::AuthExpired;
@@ -1099,7 +1114,7 @@ CommandStreamResult readCommandStream(String& eventName, String& eventData) {
       }
       if (strcmp(type, "put") == 0 || strcmp(type, "patch") == 0) {
         JsonDocument message;
-        if (deserializeJson(message, parser->data()) ||
+        if (deserializeJson(message, parser.data()) ||
             !message["path"].is<const char*>()) {
           chikoLog(LOG_TAG, "Firebase command stream event was invalid.");
           return CommandStreamResult::Retry;
@@ -1114,16 +1129,16 @@ CommandStreamResult readCommandStream(String& eventName, String& eventData) {
             !(strcmp(path, "/") == 0 && data.is<JsonObjectConst>() &&
               data.as<JsonObjectConst>().size() == 0)) {
           eventName = type;
-          eventData = parser->data();
+          eventData = parser.data();
           if (eventName != type ||
-              eventData.length() != strlen(parser->data())) {
+              eventData.length() != strlen(parser.data())) {
             chikoLog(LOG_TAG, "Could not retain Firebase command stream event.");
             return CommandStreamResult::Retry;
           }
           return CommandStreamResult::Command;
         }
       }
-      parser->resetEvent();
+      parser.resetEvent();
     }
     if (!stream->connected() || millis() - lastData >= 90000) {
       chikoLog(LOG_TAG, "Firebase command stream disconnected.");
@@ -1300,11 +1315,32 @@ void FirebaseTask(void*) {
         static_cast<int32_t>(now - faceSyncProgressHideAt) >= 0) {
       clearFaceSyncProgress();
     }
-    vTaskDelay(pdMS_TO_TICKS(100));
+    vTaskDelay(pdMS_TO_TICKS(10));
   }
 }
 
 }  // namespace
+
+ChikoHttpsRequestLock::ChikoHttpsRequestLock()
+    : acquired_(httpsRequestMutex != nullptr &&
+                xSemaphoreTake(httpsRequestMutex, portMAX_DELAY) == pdTRUE) {}
+
+ChikoHttpsRequestLock::~ChikoHttpsRequestLock() {
+  release();
+}
+
+bool ChikoHttpsRequestLock::acquired() const {
+  return acquired_;
+}
+
+void ChikoHttpsRequestLock::release() {
+  if (!acquired_) return;
+  if (xSemaphoreGive(httpsRequestMutex) != pdTRUE) {
+    chikoLog(LOG_TAG, "Could not release the HTTPS request lock.");
+    return;
+  }
+  acquired_ = false;
+}
 
 void notifyChikoFirebaseStateChanged() {
   requestStatePublish();
@@ -1330,11 +1366,18 @@ void initializeChikoFirebase(ChikoFirebaseCommandHandler commandCallback,
     chikoLog(LOG_TAG, "Firebase is disabled; create include/chiko_firebase_config.local.h.");
     return;
   }
+  if (httpsRequestMutex == nullptr) {
+    httpsRequestMutex = xSemaphoreCreateMutex();
+    if (httpsRequestMutex == nullptr) {
+      chikoLog(LOG_TAG, "Could not create the HTTPS request lock.");
+      return;
+    }
+  }
   if (firebaseTaskHandle != nullptr) {
     return;
   }
   const BaseType_t result = xTaskCreatePinnedToCore(
-      FirebaseTask, "FirebaseTask", 12000, nullptr, 1, &firebaseTaskHandle, 0);
+      FirebaseTask, "FirebaseTask", 12000, nullptr, 2, &firebaseTaskHandle, 0);
   if (result != pdPASS) {
     firebaseTaskHandle = nullptr;
     chikoLog(LOG_TAG, "Failed to create Firebase task.");

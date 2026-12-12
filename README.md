@@ -33,12 +33,14 @@ Acts are ordered sequences of saved custom actions. Each step can choose its
 loop count and whether to run that action's Enter and Exit routines. Acts can
 also be assigned to Playground direction or custom buttons.
 
-The cloud Settings page includes a global joint-speed limit of 100-720 degrees
-per second, per-joint angle limits, and configurable power-button stop/sleep
-behavior. Wi-Fi credentials are configured only from the robot's local
-access-point setup page. The power button can stop actions on press and use a
-configurable hold duration for deep sleep and wake.
-Existing settings are migrated automatically when the stored format is upgraded.
+Enable Developer mode in the User profile to reveal advanced robot parameters
+in Settings, including joint limits, battery threshold, power-button behavior,
+and firmware beta updates. Wi-Fi credentials are configured only from the
+robot's local access-point setup page. The power button can stop
+actions on press and use a configurable hold duration for deep sleep and wake.
+Device preferences use global IANA time zones and automatically account for
+regional daylight-saving changes. Existing settings are migrated automatically
+when the stored format is upgraded.
 Playground can route each of the six double-tap sensor sides to any saved
 Action, Act, or Face, or restore its built-in default. The defaults are Top:
 look up, Bottom: look down, Left: clock, Right: Wi-Fi, Back: robot ID, and
@@ -85,6 +87,12 @@ cd chiko_firmware
 - Under "PROJECT TASKS", expand your desired environment (e.g., `chiko_main`).
 - Click **Build** to compile, **Upload** to flash, and **Monitor** to view serial output.
 - Default serial baud rate is 115200.
+- The `chiko_main` environment rebuilds the bundled Arduino/ESP-IDF libraries with
+  asymmetric TLS buffers (16 KB inbound, 8 KB outbound) to reduce peak heap use
+  without restricting server record sizes. Its first build after this setting
+  changes can take longer while those libraries are rebuilt. If an earlier
+  build directory exists, run `pio run -t clean` once so the new SDK config is
+  applied.
 
 ---
 
@@ -120,12 +128,22 @@ cd chiko_firmware
 
 Successful non-clean `chiko_main` builds publish a versioned image and SHA-256
 manifest under `WebServer/public/firmware/` for the channel selected by
-`custom_release_channel`. Deploy the Firebase Hosting site after building.
-Robot admins can check and install updates from Settings, choosing release-only
-or allowing beta builds. OTA requires a robot already running compatible
-firmware and a dual-app partition layout; older robots need a one-time wired
-flash. Keep the robot powered on and connected during installation. A newly
-installed image that fails to boot may require wired recovery.
+`custom_release_channel`. The publisher keeps the five newest images for each
+release, beta, and alpha channel, writes a history index, and removes older
+images and manifests. Deploy the Firebase Hosting site after building.
+Robot admins can enable Developer mode in their User profile to allow beta
+builds and push compatible firmware updates from Settings. OTA requires a
+robot already running compatible firmware and a dual-app partition layout; older
+robots need a one-time wired flash. Keep the robot powered on and connected
+during installation. A newly installed image that fails to boot may require
+wired recovery. Developer mode also allows selecting any retained image for a
+forced reflash, including downgrades.
+
+OTA uses HTTPS encryption but currently skips server certificate verification
+to work around certificate-chain validation failures on the robot. The manifest
+and image size/SHA-256 checks remain enabled, but the unsigned manifest does not
+provide authenticity against an on-path attacker. Use only with a trusted
+firmware host and network.
 
 ## Contributing
 Contributions are welcome! Please fork the repo and submit a merge request.

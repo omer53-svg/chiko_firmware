@@ -54,6 +54,8 @@ async function main() {
   }
   const profileMarkup = fs.readFileSync(path.join(__dirname, "..", "WebServer", "public", "profile.html"), "utf8");
   assert.match(profileMarkup, /class="profile-name-field"[\s\S]*id="profile-screen-name"/);
+  assert.match(profileMarkup, /id="developer-mode-toggle"/);
+  assert.doesNotMatch(profileMarkup, /Developer Portal|href="\/developer"/);
   assert.match(profileMarkup, /class="avatar-edit-overlay" href="\/avatar"/);
   assert.doesNotMatch(profileMarkup, /Create or edit avatar/);
   const storeMarkup = fs.readFileSync(path.join(__dirname, "..", "WebServer", "public", "store.html"), "utf8");
@@ -70,8 +72,9 @@ async function main() {
   };
   const values = {
     "users/user/robotIds": { first: true, second: true, revoked: true, pending: true },
-    "users/user/profile": {screenName: "Ada Maker"},
+    "users/user/profile": {screenName: "Ada Maker", developerMode: true},
     "users/user/profile/screenName": "Ada Maker",
+    "users/user/profile/developerMode": true,
     "robots/first/state": state,
     "robots/first/ownerUid": "user",
     "robots/second/ownerUid": "user",
@@ -100,7 +103,8 @@ async function main() {
     }
     on(event, callback, fail) {
       refs.set(this.name, { callback, fail });
-      if (!this.name.includes("/results/")) callback({ val: () => values[this.name] });
+      if (!this.name.includes("/results/") || values[this.name])
+        callback({ val: () => values[this.name] });
       return callback;
     }
     off() { refs.delete(this.name); }
@@ -110,6 +114,9 @@ async function main() {
     }
     async set(value) {
       command = value;
+      if (value.type === "updateFirmware") {
+        values[this.name.replace("/commands/", "/results/")] = {ok: true};
+      }
       if (this.name.endsWith("/config/settings")) values[this.name] = structuredClone(value);
       if (uniqueCommands && this.name.includes("/commands/")) {
         queuedCommands.push(value.type);
@@ -174,8 +181,47 @@ async function main() {
   let latestRobotStateEvent = null;
   let animationFrame;
   const window = {
-    fetch: async () => {},
-    location: { pathname: "/remote", href: "http://localhost/remote" },
+    fetch: async (url) => {
+      const requestUrl = new URL(url, "http://localhost");
+      if (requestUrl.pathname === "/firmware/release/history.json") {
+        return {
+          ok: true, status: 200,
+          json: async () => [
+            {
+              target: "chiko_main", channel: "release", version: "r202612100001",
+              binary: "r202612100001.bin", size: 1024, sha256: "a".repeat(64),
+            },
+            {
+              target: "chiko_main", channel: "release", version: "r202612090001",
+              binary: "r202612090001.bin", size: 1024, sha256: "b".repeat(64),
+            },
+          ],
+        };
+      }
+      if (requestUrl.pathname === "/firmware/alpha/history.json") {
+        return {
+          ok: true, status: 200,
+          json: async () => [{
+            target: "chiko_main", channel: "alpha", version: "a202612110001",
+            binary: "a202612110001.bin", size: 1024, sha256: "c".repeat(64),
+          }],
+        };
+      }
+      if (requestUrl.pathname === "/firmware/release/manifest.json") {
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            target: "chiko_main", channel: "release", version: "r202612100001",
+            binary: "r202612100001.bin", size: 1024, sha256: "a".repeat(64),
+          }),
+        };
+      }
+      if (requestUrl.pathname === "/firmware/beta/manifest.json") {
+        return {ok: false, status: 404, json: async () => ({})};
+      }
+      return {ok: false, status: 404, json: async () => ({})};
+    },
+    location: { pathname: "/remote", href: "http://localhost/remote", origin: "http://localhost" },
     localStorage: { getItem: (key) => storage[key], setItem: (key, value) => { storage[key] = value; } },
     addEventListener: (type, handler) => {
       windowHandlers[type] = handler;
@@ -306,38 +352,100 @@ async function main() {
   assert.equal(initialSettings.servoIdleSeconds, 30);
   assert.equal(initialSettings.powerButtonOffHoldSeconds, 3);
   assert.equal(initialSettings.powerButtonOnHoldSeconds, 1);
+  assert.equal(initialSettings.timeZone, "Europe/Amsterdam");
+  values["users/user/profile/developerMode"] = false;
+  assert.equal((await window.fetch("/api/developer/settings")).status, 409);
+  assert.equal((await window.fetch("/api/firmware")).status, 409);
+  values["users/user/profile/developerMode"] = true;
+  const developerSettingsResponse = await window.fetch("/api/developer/settings");
+  assert.equal(developerSettingsResponse.status, 200);
+  assert.equal((await developerSettingsResponse.json()).isAdmin, true);
+  const firmwareHistoryResponse = await window.fetch("/api/firmware/history");
+  assert.equal(firmwareHistoryResponse.status, 200);
+  const firmwareHistory = await firmwareHistoryResponse.json();
+  assert.equal(firmwareHistory.firmwares.length, 3);
+  assert.ok(firmwareHistory.firmwares.some((item) => item.channel === "alpha"));
   const settingsForm = new URLSearchParams({
-    robotName: "Ada 2", servoIdleSeconds: "60", timezoneOffsetMinutes: "0",
-    daylightOffsetMinutes: "0", batteryMinVoltage: "3.3",
+    robotName: "Ada 2", servoIdleSeconds: "60", timeZone: "Europe/London",
+    batteryMinVoltage: "3.3",
     maxJointSpeedDegreesPerSecond: "300", leftFootMaxAngle: "90",
     rightFootMaxAngle: "90", leftLegMaxAngle: "90", rightLegMaxAngle: "90",
     powerButtonStopEnabled: "1", powerButtonSleepEnabled: "1",
     powerButtonOffHoldSeconds: "3", powerButtonOnHoldSeconds: "1",
   });
-  let settingsResponse = await window.fetch("/api/settings", {method: "POST", body: settingsForm});
+  let settingsResponse = await window.fetch("/api/developer/settings", {method: "POST", body: settingsForm});
   assert.equal(settingsResponse.status, 200);
   assert.equal(command.robotName, "Ada 2");
   assert.equal(command.servoIdleSeconds, 60);
   assert.equal(command.powerButtonOffHoldSeconds, 3);
   assert.equal(command.powerButtonOnHoldSeconds, 1);
+  assert.equal(command.timeZone, "Europe/London");
+  settingsForm.set("timeZone", "Not/A_Zone");
+  settingsResponse = await window.fetch("/api/developer/settings", {
+    method: "POST", body: settingsForm,
+  });
+  assert.equal(settingsResponse.status, 400);
+  settingsForm.set("timeZone", "Europe/London");
+  state.firmwareVersion = "r202612100001";
+  const normalFirmwareCheck = await window.fetch("/api/firmware/check", {
+    method: "POST", body: new URLSearchParams({channel: "release"}),
+  });
+  assert.equal((await normalFirmwareCheck.json()).available, false);
+  const forcedFirmwareCheck = await window.fetch("/api/firmware/check", {
+    method: "POST", body: new URLSearchParams({channel: "release", force: "1"}),
+  });
+  const forcedFirmwareResult = await forcedFirmwareCheck.json();
+  assert.equal(forcedFirmwareCheck.status, 200);
+  assert.equal(forcedFirmwareResult.available, true);
+  assert.equal(forcedFirmwareResult.manifest.version, state.firmwareVersion);
+  state.otaSupported = 1;
+  const unavailableFirmwareInstall = await window.fetch("/api/firmware/install", {
+    method: "POST",
+    body: new URLSearchParams({
+      channel: "alpha", version: "a2026121200999", force: "1",
+    }),
+  });
+  assert.equal(unavailableFirmwareInstall.status, 409);
+  const archivedFirmwareInstall = await window.fetch("/api/firmware/install", {
+    method: "POST",
+    body: new URLSearchParams({
+      channel: "alpha", version: "a202612110001", force: "1",
+    }),
+  });
+  assert.equal(archivedFirmwareInstall.status, 202);
+  assert.equal(command.type, "updateFirmware");
+  assert.equal(command.channel, "alpha");
+  assert.equal(command.version, "a202612110001");
+  delete values["robots/first/results/command1"];
+  state.firmwareVersion = "abc-dirty";
+  values["robots/first/ownerUid"] = "robot-owner";
+  values["robots/first/members/user"] = {role: "member"};
+  const memberDeveloperSettings = await window.fetch("/api/developer/settings");
+  assert.equal(memberDeveloperSettings.status, 409);
+  const memberDeveloperSave = await window.fetch("/api/developer/settings", {
+    method: "POST", body: settingsForm,
+  });
+  assert.equal(memberDeveloperSave.status, 409);
+  values["robots/first/ownerUid"] = "user";
+  delete values["robots/first/members/user"];
   settingsForm.set("robotName", "   ");
-  settingsResponse = await window.fetch("/api/settings", {method: "POST", body: settingsForm});
+  settingsResponse = await window.fetch("/api/developer/settings", {method: "POST", body: settingsForm});
   assert.equal(settingsResponse.status, 400);
   settingsForm.set("robotName", "Ada 2");
   settingsForm.set("powerButtonOffHoldSeconds", "31");
-  settingsResponse = await window.fetch("/api/settings", {method: "POST", body: settingsForm});
+  settingsResponse = await window.fetch("/api/developer/settings", {method: "POST", body: settingsForm});
   assert.equal(settingsResponse.status, 400);
   settingsForm.set("powerButtonOffHoldSeconds", "3");
   settingsForm.set("powerButtonOnHoldSeconds", "0");
-  settingsResponse = await window.fetch("/api/settings", {method: "POST", body: settingsForm});
+  settingsResponse = await window.fetch("/api/developer/settings", {method: "POST", body: settingsForm});
   assert.equal(settingsResponse.status, 400);
   settingsForm.set("powerButtonOnHoldSeconds", "1");
   settingsForm.set("servoIdleSeconds", "0");
-  settingsResponse = await window.fetch("/api/settings", {method: "POST", body: settingsForm});
+  settingsResponse = await window.fetch("/api/developer/settings", {method: "POST", body: settingsForm});
   assert.equal(settingsResponse.status, 400);
   settingsForm.set("servoIdleSeconds", "60");
   state.servoIdleVersion = 0;
-  settingsResponse = await window.fetch("/api/settings", {method: "POST", body: settingsForm});
+  settingsResponse = await window.fetch("/api/developer/settings", {method: "POST", body: settingsForm});
   assert.equal(settingsResponse.status, 409);
   state.servoIdleVersion = 1;
   assert.equal(bar.querySelector("#chiko-online").dataset.online, "true");

@@ -174,6 +174,12 @@ void toggleWifiMode(void) {
            accessPointModeRequested ? "Access Point" : "Station");
 }
 
+void requestWifiStationMode(void) {
+  accessPointModeRequested = false;
+  notifySystemClockSettingsChanged();
+  chikoLog(LOG_TAG, "Requested WiFi mode: Station");
+}
+
 void requestWifiSettingsApply(void) {
   portENTER_CRITICAL(&wifiSettingsMux);
   ++wifiSettingsGeneration;
@@ -197,9 +203,9 @@ void initialize_Wifi(void) {
   }
 }
 
-bool getTimeFromNTP(struct tm* timeinfo, long gmtOffset_sec, int daylightOffset_sec) {
-  configTime(gmtOffset_sec, daylightOffset_sec, "pool.ntp.org");
-  if (!getLocalTime(timeinfo, 10000)) {
+bool getTimeFromNTP(struct tm* timeinfo, uint32_t timeoutMilliseconds) {
+  configTime(0, 0, "pool.ntp.org");
+  if (!getSystemLocalTime(timeinfo, timeoutMilliseconds)) {
     chikoLog(LOG_TAG, "Failed to obtain time from NTP server");
     return false;
   }

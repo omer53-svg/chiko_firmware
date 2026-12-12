@@ -37,6 +37,24 @@ int main() {
   for (uint8_t byte : bitmap) assert(byte == 0);
   unpinPaintedFace(0);
 
+  PaintedFaceManifest multiFrame = manifest("revision_multi");
+  multiFrame.counts[1] = 3;
+  for (uint8_t frame = 0; frame < 3; ++frame) {
+    multiFrame.durations[frame] = 100;
+  }
+  assert(beginPaintedFaceUpdate(1, multiFrame));
+  for (uint8_t frame = 0; frame < 3; ++frame) {
+    assert(appendPaintedFaceFrame(BLANK_FRAME));
+  }
+  assert(finishPaintedFaceUpdate());
+  assert(pinPaintedFace(1, &loaded));
+  const std::shared_ptr<FakeFileData> multiFrameFile =
+      SPIFFS.files["/face1a.dat"];
+  const size_t seeksBeforeRead = multiFrameFile->seekCount;
+  assert(readPaintedFaceFrame(1, "revision_multi", 2, bitmap));
+  assert(multiFrameFile->seekCount == seeksBeforeRead + 1);
+  unpinPaintedFace(1);
+
   assert(beginPaintedFaceUpdate(0, manifest("revision_2")));
   assert(!pinPaintedFace(0, &loaded));
   assert(!appendPaintedFaceFrame("AA=="));

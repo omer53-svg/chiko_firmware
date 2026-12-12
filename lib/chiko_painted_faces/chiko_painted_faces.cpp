@@ -21,6 +21,7 @@ struct FaceHeader {
 struct FaceSlot {
   int8_t file = -1;
   FaceHeader header = {};
+  uint32_t frameOffsets[PAINTED_FACE_MAX_FRAMES] = {};
 };
 
 FaceSlot slots[PAINTED_FACE_SLOTS];
@@ -91,7 +92,8 @@ bool readExact(File& file, void* output, size_t size, uint32_t* crc) {
   return true;
 }
 
-bool validateFile(uint8_t slot, int8_t index, FaceHeader* header) {
+bool validateFile(uint8_t slot, int8_t index, FaceHeader* header,
+                  uint32_t* frameOffsets) {
   char path[20];
   facePath(path, sizeof(path), slot, index);
   File file = SPIFFS.open(path, FILE_READ);
@@ -107,7 +109,13 @@ bool validateFile(uint8_t slot, int8_t index, FaceHeader* header) {
     uint16_t size = 0;
     if (!readExact(file, &size, sizeof(size), &crc) ||
         size == 0 || size > sizeof(encoded) ||
-        !readExact(file, encoded, size, &crc) ||
+        size > file.available()) {
+      return false;
+    }
+    if (frameOffsets) {
+      frameOffsets[frame] = static_cast<uint32_t>(file.position());
+    }
+    if (!readExact(file, encoded, size, &crc) ||
         !decodePaintedFaceBitmap(encoded, size, bitmap, sizeof(bitmap))) {
       return false;
     }
@@ -145,12 +153,15 @@ bool initializePaintedFaces() {
   for (uint8_t slot = 0; slot < PAINTED_FACE_SLOTS; ++slot) {
     for (int8_t index = 0; index < 2; ++index) {
       FaceHeader header = {};
-      if (validateFile(slot, index, &header) &&
+      uint32_t frameOffsets[PAINTED_FACE_MAX_FRAMES] = {};
+      if (validateFile(slot, index, &header, frameOffsets) &&
           (slots[slot].file < 0 ||
            static_cast<int32_t>(header.generation -
                                 slots[slot].header.generation) > 0)) {
         slots[slot].file = index;
         slots[slot].header = header;
+        memcpy(slots[slot].frameOffsets, frameOffsets,
+               sizeof(frameOffsets));
       }
     }
   }
@@ -203,20 +214,14 @@ bool readPaintedFaceFrame(uint8_t slot, const char* revision, uint8_t frame,
     char path[20];
     facePath(path, sizeof(path), slot, face.file);
     File file = SPIFFS.open(path, FILE_READ);
-    ok = file && file.seek(sizeof(FaceHeader));
+    ok = file && file.seek(face.frameOffsets[frame]);
     uint8_t encoded[PAINTED_FACE_MAX_ENCODED_BYTES];
-    for (uint8_t index = 0; ok && index <= frame; ++index) {
-      uint16_t size = 0;
-      ok = readExact(file, &size, sizeof(size), nullptr) &&
-           size > 0 && size <= sizeof(encoded);
-      if (ok && index == frame) {
-        ok = readExact(file, encoded, size, nullptr) &&
-             decodePaintedFaceBitmap(encoded, size, bitmap,
-                                     PAINTED_FACE_BITMAP_BYTES);
-      } else if (ok) {
-        ok = file.seek(file.position() + size);
-      }
-    }
+    uint16_t size = 0;
+    ok = ok && readExact(file, &size, sizeof(size), nullptr) &&
+         size > 0 && size <= sizeof(encoded) && size <= file.available() &&
+         readExact(file, encoded, size, nullptr) &&
+         decodePaintedFaceBitmap(encoded, size, bitmap,
+                                 PAINTED_FACE_BITMAP_BYTES);
   }
   xSemaphoreGive(faceMutex);
   if (!ok) chikoLog(LOG_TAG, "Could not read face frame for slot %u.", slot);
@@ -281,11 +286,15 @@ bool finishPaintedFaceUpdate() {
                              sizeof(finalCrc)) == sizeof(finalCrc);
   updateFile.close();
   FaceHeader verified = {};
-  ok = ok && validateFile(updateSlot, updateFileIndex, &verified) &&
+  uint32_t verifiedFrameOffsets[PAINTED_FACE_MAX_FRAMES] = {};
+  ok = ok && validateFile(updateSlot, updateFileIndex, &verified,
+                          verifiedFrameOffsets) &&
        verified.generation == updateHeader.generation;
   if (ok) {
     slots[updateSlot].file = updateFileIndex;
     slots[updateSlot].header = verified;
+    memcpy(slots[updateSlot].frameOffsets, verifiedFrameOffsets,
+           sizeof(verifiedFrameOffsets));
   } else {
     chikoLog(LOG_TAG, "Face update failed validation; previous face retained.");
   }

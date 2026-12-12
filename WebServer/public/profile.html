@@ -19,33 +19,46 @@
       <p>Manage your screen name, avatar, and sign-in security.</p>
     </header>
     <div class="profile-layout">
-      <section class="profile-card" aria-labelledby="profile-details-title">
-        <form id="profile-form" class="profile-form">
-          <div class="profile-avatar-row">
-            <div class="profile-avatar-control">
-              <div id="profile-avatar-preview" class="profile-avatar-preview" aria-label="Avatar preview"></div>
-              <a class="avatar-edit-overlay" href="/avatar" aria-label="Edit avatar" title="Edit avatar">
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="m14 5 5 5M4 20l4.5-1 11-11a2.1 2.1 0 0 0-3-3l-11 11L4 20Z"></path>
-                </svg>
-              </a>
+      <div class="profile-primary-column">
+        <section id="profile-details-card" class="profile-card" aria-labelledby="profile-details-title">
+          <form id="profile-form" class="profile-form">
+            <div class="profile-avatar-row">
+              <div class="profile-avatar-control">
+                <div id="profile-avatar-preview" class="profile-avatar-preview" aria-label="Avatar preview"></div>
+                <a class="avatar-edit-overlay" href="/avatar" aria-label="Edit avatar" title="Edit avatar">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="m14 5 5 5M4 20l4.5-1 11-11a2.1 2.1 0 0 0-3-3l-11 11L4 20Z"></path>
+                  </svg>
+                </a>
+              </div>
+              <div class="profile-name-field">
+                <p class="profile-section-kicker">Identity</p>
+                <h2 id="profile-details-title">Profile details</h2>
+                <label for="profile-screen-name">Screen name</label>
+                <input id="profile-screen-name" name="screenName" minlength="1" maxlength="32"
+                  autocomplete="nickname" required>
+              </div>
             </div>
-            <div class="profile-name-field">
-              <p class="profile-section-kicker">Identity</p>
-              <h2 id="profile-details-title">Profile details</h2>
-              <label for="profile-screen-name">Screen name</label>
-              <input id="profile-screen-name" name="screenName" minlength="1" maxlength="32"
-                autocomplete="nickname" required>
+            <div class="profile-actions">
+              <button type="submit" data-intent="positive">Save profile</button>
             </div>
-          </div>
-          <div class="profile-actions">
-            <button type="submit" data-intent="positive">Save profile</button>
-          </div>
-        </form>
-        <p id="profile-status" class="profile-status" role="status" aria-live="polite"></p>
-      </section>
+          </form>
+          <p id="profile-status" class="profile-status" role="status" aria-live="polite"></p>
+        </section>
 
-      <section class="profile-card" aria-labelledby="password-title">
+        <section id="developer-mode-card" class="profile-card" aria-labelledby="developer-mode-title">
+          <p class="profile-section-kicker">Preferences</p>
+          <h2 id="developer-mode-title">Developer mode</h2>
+          <p class="profile-card-intro">Enable advanced robot settings and beta firmware tools for robots you administer.</p>
+          <label class="profile-check">
+            <input id="developer-mode-toggle" type="checkbox" disabled>
+            Enable developer mode
+          </label>
+          <p id="developer-mode-status" class="profile-status" role="status" aria-live="polite">Loading preference…</p>
+        </section>
+      </div>
+
+      <section id="password-card" class="profile-card" aria-labelledby="password-title">
         <p class="profile-section-kicker">Account security</p>
         <h2 id="password-title">Change password</h2>
         <p class="profile-card-intro">Keep your account secure with a strong password.</p>

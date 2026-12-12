@@ -27,7 +27,7 @@
         ]
       },
       {
-        "source": "firmware/**/manifest.json",
+        "source": "firmware/**/*.json",
         "headers": [
           {
             "key": "Cache-Control",

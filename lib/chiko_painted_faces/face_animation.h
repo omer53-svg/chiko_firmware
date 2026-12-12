@@ -71,6 +71,12 @@ class PaintedFaceAnimation {
     return WAIT;
   }
 
+  uint32_t waitUntilNextFrame(uint32_t now) const {
+    if (!visible_ || redraw_) return 0;
+    const int32_t remaining = static_cast<int32_t>(deadline_ - now);
+    return remaining > 0 ? static_cast<uint32_t>(remaining) : 0;
+  }
+
  private:
   uint8_t phase_ = 0;
   uint8_t frame_ = 0;

@@ -1,5 +1,4 @@
 from pathlib import Path
-import os
 import sys
 
 Import("env")
@@ -20,9 +19,7 @@ if env.subst("$PIOENV") == "chiko_main":
     build_dir = Path(env.subst("$BUILD_DIR"))
     if not env.IsCleanTarget():
         channel = env.GetProjectOption("custom_release_channel")
-        remote = os.environ.get("CHIKO_BUILD_COUNTER_REMOTE",
-                                env.GetProjectOption("custom_counter_remote"))
-        version = allocate_version(env.subst("$PROJECT_DIR"), remote, channel)
+        version = allocate_version(channel)
         build_dir.mkdir(parents=True, exist_ok=True)
         header = build_dir / "chiko_build_version.h"
         header.write_text('#pragma once\n#define CHIKO_BUILD_VERSION "{}"\n'.format(version),

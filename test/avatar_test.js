@@ -74,4 +74,7 @@ test("avatar database rules validate each option at its leaf", () => {
     assert.match(validation, /^newData\.isString\(\)/);
     assert.doesNotMatch(validation, /newData\.child\(/);
   }
+  assert.equal(
+    rules.rules.users.$uid.profile.developerMode[".validate"],
+    "newData.isBoolean()");
 });

@@ -13,8 +13,7 @@ struct ChikoSettings {
   char apPassword[64];
   char stationSsid[33];
   char stationPassword[64];
-  int16_t timezoneOffsetMinutes;
-  int16_t daylightOffsetMinutes;
+  char timeZone[64];
   float batteryMinVoltage;
   uint16_t maxJointSpeedDegreesPerSecond;
   uint8_t jointMaxAngles[4];

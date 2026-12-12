@@ -456,6 +456,7 @@ void handleSaveWifiCredentials() {
   wifiServer.send(200, "text/html; charset=utf-8",
                   makeWifiSetupPage(
                       "Saved. The robot is connecting; the access point will close."));
+  requestWifiStationMode();
   requestWifiSettingsApply();
 }
 

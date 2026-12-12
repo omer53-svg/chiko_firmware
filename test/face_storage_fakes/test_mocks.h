@@ -18,7 +18,10 @@ inline SemaphoreHandle_t xSemaphoreCreateMutex() { static int mutex; return &mut
 inline void xSemaphoreTake(SemaphoreHandle_t, int) {}
 inline void xSemaphoreGive(SemaphoreHandle_t) {}
 
-struct FakeFileData { std::vector<uint8_t> bytes; };
+struct FakeFileData {
+  std::vector<uint8_t> bytes;
+  size_t seekCount = 0;
+};
 class File {
  public:
   File() = default;
@@ -40,6 +43,7 @@ class File {
   }
   bool seek(size_t position) {
     if (!data_ || position > data_->bytes.size()) return false;
+    ++data_->seekCount;
     position_ = position;
     return true;
   }

@@ -23,25 +23,35 @@ Uncheck an Action's trigger in its editor to remove its double-tap assignments;
 assign it again from Playground to enable it.
 The selected robot's firmware version appears in Settings. Older firmware
 continues to display its previous identifier or reports it as unavailable.
-Admins can toggle **Allow beta versions**, check for updates, and install
-compatible updates from the Firmware controls under Robot information in
-Settings. The robot displays download progress on its screen and verifies the
-HTTPS connection and image SHA-256 before installing to the inactive OTA
-partition. Robots without OTA-capable firmware or a compatible partition
-layout need a one-time USB/serial update first.
-Each successful `chiko_main` build publishes a versioned image and manifest
-under `public/firmware/`; deploy Hosting after building to make it available.
+Enable **Developer mode** from the User profile to reveal advanced options
+directly in Settings, including the editable robot name, motion/joint limits,
+and Device > Preferences for battery threshold, global IANA time zones,
+power-button behavior, and beta firmware controls. IANA time zones apply their
+regional daylight-saving rules automatically. Admin-only API checks protect
+robot settings and firmware operations for the currently selected robot.
+Settings can allow beta versions, check for compatible firmware, and push an
+available update to the selected robot. The robot
+displays download progress on its screen and verifies the HTTPS connection
+and image SHA-256 before installing to the inactive OTA partition. Robots
+without OTA-capable firmware or a compatible partition layout need a one-time
+USB/serial update first.
+Developer mode also provides a firmware selector for forced OTA reflashing.
+It lists the five newest retained images from each release, beta, and alpha
+channel, and can install an older version. Successful `chiko_main` builds
+publish versioned images, per-version manifests, and a channel history index
+under `public/firmware/`. The publisher removes images and manifests older than
+the five retained versions for that channel. Deploy Hosting after building to
+make new firmware available; these artifacts are stored in Firebase Hosting,
+not Realtime Database.
 If an installed image fails to boot, this OTA flow does not automatically roll
 back, so retain a wired recovery path.
-With compatible firmware, admins can edit the robot name in Robot information
-and save it with Settings. A name change reconnects Wi-Fi and changes the
-hotspot and hostname; servo idle timeout is configured under Motion limits.
-Power-off and wake hold durations are configured separately. Holding the
-physical power button for the configured off duration starts a cancellable
-three-second countdown; the default wake hold is one second. Settings also
-provide admin-only power-off, reboot, and settings reset controls. Settings
-reset preserves saved Wi-Fi credentials, cloud pairing, actions, Acts, and
-faces.
+Changing the robot name reconnects Wi-Fi and changes the hotspot and hostname.
+Servo idle timeout, power-off and wake hold durations are configured
+separately. Holding the physical power button for the configured off duration
+starts a cancellable three-second countdown; the default wake hold is one
+second. Settings provide admin-only power-off, reboot, and settings reset
+controls. Settings reset preserves saved Wi-Fi credentials, cloud pairing,
+actions, Acts, and faces.
 Idle servos can release the robot's posture; automatic wake can move the robot.
 The shared joint control waits for the robot to
 confirm a command and for its status to update; check the robot if confirmation
@@ -219,20 +229,17 @@ include path from its Wi-Fi library build.
 
 The `chiko_main` build assigns `xyyyymmddzzzz`: `x` is `a`, `b`, or `r`
 (alpha, beta, release), the date is UTC, and `zzzz` is a daily sequence from
-0001 to 9999 shared across all three channels. Set `custom_release_channel`
-in `platformio.ini`. All builders must use the same writable Git remote,
-configured by `custom_counter_remote` (default `origin`).
+0001 to 9999 shared across channels on this computer and Windows account. Set
+`custom_release_channel` in `platformio.ini`. The counter is stored locally at
+`%LOCALAPPDATA%\ChikoBot\firmware_build_counter.json` and does not read or
+update counters from other computers or developers. Builds on different
+computers can therefore receive the same version.
 
-Every non-clean PlatformIO invocation reserves a number before building; a
-failed or interrupted build can leave a gap. Builders atomically advance a
-dedicated `chiko-build-counter/YYYYMMDD` branch on that remote. The counter
-commits contain an empty tree and counter metadata, not firmware source.
-Network access and permission to create and update these branches are required;
-the build fails rather than inventing a potentially duplicate number when the
-remote is unavailable, protected, or the daily sequence is exhausted.
-Build hosts must have accurate clocks. For an isolated test only,
-`CHIKO_BUILD_COUNTER_REMOTE` can point to a separate Git remote; its builds
-must not be distributed because their numbers are not globally coordinated.
+The local file persists across builds and PlatformIO clean operations. Keep it
+to preserve the local sequence; deleting it resets that computer's counter and
+may cause its firmware versions to go backwards. Each non-clean build reserves
+a number before building, so failed builds can leave gaps. No Firebase
+credentials or network access are needed to allocate a build version.
 
 The firmware uses the 8 MB flash partition layout to fit cloud support. When
 switching from the default 4 MB layout, the NVS partition remains in place,

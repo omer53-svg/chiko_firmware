@@ -75,7 +75,8 @@ BaseType_t xTaskCreatePinnedToCore(void (*task)(void*), const char*, int,
 jmp_buf finished;
 void vTaskDelay(unsigned long ticks) {
   nowMs += ticks;
-  if (nowMs == 3000 || nowMs == 14000 || nowMs == 17000) toggleWifiMode();
+  if (nowMs == 3000 || nowMs == 17000) toggleWifiMode();
+  if (nowMs == 14000) requestWifiStationMode();
   if (nowMs >= 18500) longjmp(finished, 1);
 }
 
@@ -88,5 +89,5 @@ int main() {
   assert(attemptTimes[1] == 8000);
   assert(attemptTimes[2] == 13000);
   assert(attemptTimes[3] == 17000);
-  puts("Wi-Fi setup server mode and retry tests passed.");
+  puts("Wi-Fi setup server retry and station transition tests passed.");
 }

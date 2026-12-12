@@ -1,0 +1,42 @@
+[
+  {
+    "target": "chiko_main",
+    "channel": "beta",
+    "version": "b202612120046",
+    "binary": "b202612120046.bin",
+    "size": 1409680,
+    "sha256": "0fb7f3e2337cef34033022f6fe047e421cae2f02c2dba64c4c4f6c59675a3e39"
+  },
+  {
+    "target": "chiko_main",
+    "channel": "beta",
+    "version": "b202612120042",
+    "binary": "b202612120042.bin",
+    "size": 1409488,
+    "sha256": "3a1fac23462251b5c48eac67b2e8bb08b13955d2ad04fd74e0eb79764c5307e3"
+  },
+  {
+    "target": "chiko_main",
+    "channel": "beta",
+    "version": "b202612120032",
+    "binary": "b202612120032.bin",
+    "size": 1408320,
+    "sha256": "cc8d0fc9b49b94aa6781d885f569480f7c34a56e02cbce134d4e1fa49742e6d8"
+  },
+  {
+    "target": "chiko_main",
+    "channel": "beta",
+    "version": "b202612120030",
+    "binary": "b202612120030.bin",
+    "size": 1407344,
+    "sha256": "f143efd6aa1480cbb37a1f245408bbbc50ea4103e6a77bf5c953b0139a9e9431"
+  },
+  {
+    "target": "chiko_main",
+    "channel": "beta",
+    "version": "b202612120028",
+    "binary": "b202612120028.bin",
+    "size": 1407232,
+    "sha256": "17b6caa4a9e6fc6be4eea2e6881ac69357d553b64e6880194107c73901ef0faa"
+  }
+]

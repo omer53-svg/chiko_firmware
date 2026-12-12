@@ -7,5 +7,7 @@ void initialize_SystemClock(void);
 void applySystemClockSettings(void);
 void notifySystemClockSettingsChanged(void);
 bool setSystemTimeFromClient(uint64_t epochMilliseconds);
+bool isSystemTimeZoneSupported(const char* timeZone);
+bool getSystemLocalTime(struct tm* timeInfo, uint32_t timeoutMilliseconds);
 
 #endif

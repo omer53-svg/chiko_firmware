@@ -13,6 +13,18 @@ using ChikoFirebaseStateHandler =
     bool (*)(char* stateJson, size_t stateCapacity);
 using ChikoFirebaseCommandCompletionHandler = void (*)(const char* commandType);
 
+class ChikoHttpsRequestLock {
+ public:
+  ChikoHttpsRequestLock();
+  ~ChikoHttpsRequestLock();
+
+  bool acquired() const;
+  void release();
+
+ private:
+  bool acquired_;
+};
+
 void initializeChikoFirebase(ChikoFirebaseCommandHandler commandHandler,
                              ChikoFirebaseConfigHandler configHandler,
                              ChikoFirebaseStateHandler stateHandler,

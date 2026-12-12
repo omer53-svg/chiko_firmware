@@ -1,80 +1,114 @@
+import json
 import os
 import re
-import subprocess
-import uuid
+import tempfile
+import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
 
-def _git(repo, *args, input_text=None, check=True):
-    environment = os.environ.copy()
-    environment.update({
-        "GIT_TERMINAL_PROMPT": "0",
-        "GCM_INTERACTIVE": "Never",
-        "GIT_AUTHOR_NAME": "Chikobot Build Counter",
-        "GIT_AUTHOR_EMAIL": "build-counter@invalid",
-        "GIT_COMMITTER_NAME": "Chikobot Build Counter",
-        "GIT_COMMITTER_EMAIL": "build-counter@invalid",
-    })
+_MAX_DAILY_COUNTER = 9999
+_LOCK_TIMEOUT_SECONDS = 120
+
+
+def _local_counter_file():
+    if os.name == "nt":
+        root = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+    else:
+        root = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state"))
+    return root / "ChikoBot" / "firmware_build_counter.json"
+
+
+@contextmanager
+def _counter_lock(lock_path):
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+b") as lock_file:
+        if os.name == "nt":
+            import msvcrt
+
+            lock_file.seek(0, os.SEEK_END)
+            if lock_file.tell() == 0:
+                lock_file.write(b"\0")
+                lock_file.flush()
+            deadline = time.monotonic() + _LOCK_TIMEOUT_SECONDS
+            while True:
+                lock_file.seek(0)
+                try:
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as error:
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError("Timed out waiting for the local firmware counter.") from error
+                    time.sleep(0.05)
+            try:
+                yield
+            finally:
+                lock_file.seek(0)
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def _read_counter_state(path):
     try:
-        result = subprocess.run(
-            ["git", "-C", str(repo), *args], input=input_text,
-            capture_output=True, text=True, env=environment, timeout=60)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise RuntimeError("Unable to run Git for the shared build counter.") from error
-    if check and result.returncode:
-        raise RuntimeError(
-            "Shared build counter Git operation failed ({}). Check the remote, "
-            "network, and push permissions.".format(args[0]))
-    return result
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as error:
+        raise RuntimeError("The local firmware counter file is unreadable or invalid.") from error
+
+    if type(state) is not dict:
+        raise RuntimeError("The local firmware counter file is invalid.")
+    for day, count in state.items():
+        if not re.fullmatch(r"[0-9]{8}", day) or type(count) is not int \
+                or count < 0 or count > _MAX_DAILY_COUNTER:
+            raise RuntimeError("The local firmware counter file is invalid.")
+    return state
 
 
-def _remote_tip(repo, remote, ref):
-    output = _git(repo, "ls-remote", "--refs", remote, ref).stdout.strip()
-    if not output:
-        return ""
-    fields = output.split()
-    if len(fields) != 2 or fields[1] != ref or not re.fullmatch(r"[0-9a-f]{40,64}", fields[0]):
-        raise RuntimeError("Invalid shared build counter reference.")
-    return fields[0]
+def _write_counter_state(path, state):
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=str(path.parent),
+                prefix=path.name + ".", suffix=".tmp", delete=False) as temporary:
+            temporary_path = Path(temporary.name)
+            json.dump(state, temporary, sort_keys=True)
+            temporary.write("\n")
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        os.replace(str(temporary_path), str(path))
+    except OSError as error:
+        raise RuntimeError("Could not save the local firmware counter.") from error
+    finally:
+        if temporary_path and temporary_path.exists():
+            temporary_path.unlink()
 
 
-def allocate_version(repo, remote, channel, day=None):
+def allocate_version(channel, day=None):
     if channel not in ("a", "b", "r"):
         raise ValueError("custom_release_channel must be a, b, or r.")
-    if not remote or remote.startswith("-"):
-        raise ValueError("A valid shared build counter remote is required.")
-    date = day or datetime.now(timezone.utc).date()
-    date_text = date.strftime("%Y%m%d")
-    ref = "refs/heads/chiko-build-counter/" + date_text
-    repo = Path(repo)
-    tree = _git(repo, "mktree", input_text="").stdout.strip()
 
-    for _ in range(20):
-        previous = _remote_tip(repo, remote, ref)
-        count = 0
-        if previous:
-            _git(repo, "fetch", "--no-tags", "--no-write-fetch-head", remote, ref)
-            if _git(repo, "cat-file", "-e", previous + "^{commit}", check=False).returncode:
-                continue
-            message = _git(repo, "show", "-s", "--format=%B", previous).stdout.strip()
-            match = re.fullmatch(
-                r"Chikobot build counter " + date_text + r" ([0-9]{4})\nnonce [0-9a-f]{32}", message)
-            if not match:
-                raise RuntimeError("Shared build counter branch contains an invalid counter.")
-            count = int(match.group(1))
-        if count >= 9999:
-            raise RuntimeError("The shared build counter has reached 9999 for " + date_text + ".")
-        count += 1
-        args = ["commit-tree", tree]
-        if previous:
-            args.extend(["-p", previous])
-        commit = _git(repo, *args, input_text="Chikobot build counter {} {:04d}\nnonce {}\n".format(
-            date_text, count, uuid.uuid4().hex)).stdout.strip()
-        result = _git(repo, "push", "--porcelain", "--no-follow-tags", "--force-with-lease={}:{}".format(ref, previous),
-                      remote, "{}:{}".format(commit, ref), check=False)
-        if result.returncode == 0:
-            return "{}{}{:04d}".format(channel, date_text, count)
-        if _remote_tip(repo, remote, ref) == previous:
-            raise RuntimeError("Could not update the shared build counter. Check push permissions and branch protection.")
-    raise RuntimeError("Shared build counter changed repeatedly; retry the build.")
+    date_text = (day or datetime.now(timezone.utc).date()).strftime("%Y%m%d")
+    counter_file = _local_counter_file()
+    lock_file = counter_file.with_name(counter_file.name + ".lock")
+    counter_file.parent.mkdir(parents=True, exist_ok=True)
+
+    with _counter_lock(lock_file):
+        state = _read_counter_state(counter_file)
+        current_count = state.get(date_text, 0)
+        if current_count >= _MAX_DAILY_COUNTER:
+            raise RuntimeError(
+                "The local firmware counter has reached 9999 for " + date_text + ".")
+        next_count = current_count + 1
+        state[date_text] = next_count
+        _write_counter_state(counter_file, state)
+
+    return "{}{}{:04d}".format(channel, date_text, next_count)

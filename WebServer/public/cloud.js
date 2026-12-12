@@ -1,8 +1,7 @@
 (function () {
   const nativeFetch = window.fetch.bind(window);
   const defaultSettings = {
-    timezoneOffsetMinutes: 60,
-    daylightOffsetMinutes: 60,
+    timeZone: "Europe/Amsterdam",
     batteryMinVoltage: 3.3,
     maxJointSpeedDegreesPerSecond: 300,
     jointMaxAngles: [90, 90, 90, 90],
@@ -413,10 +412,14 @@
   }
 
   function getSettings(config) {
-    const { powerButtonHoldSeconds, ...storedSettings } = config.settings || {};
+    const {
+      powerButtonHoldSeconds, timezoneOffsetMinutes, daylightOffsetMinutes,
+      ...storedSettings
+    } = config.settings || {};
     return {
       ...defaultSettings,
       ...storedSettings,
+      timeZone: storedSettings.timeZone || defaultSettings.timeZone,
       powerButtonOffHoldSeconds: storedSettings.powerButtonOffHoldSeconds ??
         powerButtonHoldSeconds ?? defaultSettings.powerButtonOffHoldSeconds,
       powerButtonOnHoldSeconds: storedSettings.powerButtonOnHoldSeconds ??
@@ -507,11 +510,31 @@
   }
 
   const firmwareChannels = ["release", "beta"];
+  const firmwareArchiveChannels = ["alpha", "beta", "release"];
   const maximumFirmwareSize = 0x330000;
 
+  function isValidTimeZone(value) {
+    if (typeof value !== "string" || value.length < 1 || value.length > 63) {
+      return false;
+    }
+    const fixedOffset = /^UTC([+-])(\d{2}):([0-5]\d)$/.exec(value);
+    if (fixedOffset) {
+      const hours = Number(fixedOffset[2]);
+      const minutes = Number(fixedOffset[3]);
+      return hours <= 14 && (hours < 14 || minutes === 0);
+    }
+    try {
+      new Intl.DateTimeFormat("en-US", {timeZone: value});
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function validateFirmwareManifest(manifest, channel) {
-    const channelPrefix = channel === "release" ? "r" : "b";
+    const channelPrefix = {alpha: "a", beta: "b", release: "r"}[channel];
     if (!manifest || manifest.target !== "chiko_main" ||
+        !channelPrefix ||
         manifest.channel !== channel ||
         typeof manifest.version !== "string" ||
         !new RegExp(`^${channelPrefix}[0-9]{12}$`).test(manifest.version) ||
@@ -534,11 +557,46 @@
     return validateFirmwareManifest(await response.json(), channel);
   }
 
-  async function checkFirmwareUpdate(state, preferredChannel) {
-    const channels = preferredChannel === "beta"
-      ? ["release", "beta"] : ["release"];
+  async function fetchFirmwareHistory(channel) {
+    const url = new URL(`/firmware/${channel}/history.json`, window.location.origin);
+    url.searchParams.set("check", Date.now().toString());
+    const response = await nativeFetch(url, {cache: "no-store"});
+    if (response.status === 404) {
+      const latest = await fetchFirmwareManifest(channel);
+      return latest ? [latest] : [];
+    }
+    if (!response.ok) throw new Error(`Could not load ${channel} firmware history.`);
+    const history = await response.json();
+    if (!Array.isArray(history) || history.length > 5) {
+      throw new Error(`${channel} firmware history is invalid.`);
+    }
+    const versions = new Set();
+    return history.map((manifest) => {
+      const validManifest = validateFirmwareManifest(manifest, channel);
+      if (versions.has(validManifest.version)) {
+        throw new Error(`${channel} firmware history contains duplicate versions.`);
+      }
+      versions.add(validManifest.version);
+      return validManifest;
+    }).sort((left, right) => right.version.localeCompare(left.version));
+  }
+
+  async function checkFirmwareUpdate(
+    state, preferredChannel, requestedChannel = null, allowSameVersion = false,
+  ) {
+    const channels = requestedChannel
+      ? [requestedChannel]
+      : preferredChannel === "beta" ? ["release", "beta"] : ["release"];
     const manifests = (await Promise.all(channels.map(fetchFirmwareManifest)))
       .filter(Boolean);
+    if (manifests.length === 0 && requestedChannel === "beta") {
+      const currentVersion = typeof state.firmwareVersion === "string"
+        ? state.firmwareVersion : "unavailable";
+      return {
+        currentVersion, preferredChannel, available: false, manifest: null,
+        latestVersion: null,
+      };
+    }
     if (manifests.length === 0)
       throw new Error("No firmware release has been published for this channel.");
 
@@ -549,8 +607,14 @@
     const currentVersion = typeof state.firmwareVersion === "string"
       ? state.firmwareVersion : "unavailable";
     const currentMatch = /^[abr][0-9]{12}$/.exec(currentVersion);
-    const updateAvailable = !currentMatch ||
-      latest.version.slice(1) > currentVersion.slice(1);
+    if (allowSameVersion && !currentMatch) {
+      throw new Error("The running firmware version is unavailable; forced reflash is blocked.");
+    }
+    const comparison = currentMatch
+      ? latest.version.slice(1).localeCompare(currentVersion.slice(1)) : 1;
+    const updateAvailable = currentMatch
+      ? comparison > 0 || (allowSameVersion && comparison === 0)
+      : !allowSameVersion;
     return {
       currentVersion,
       preferredChannel,
@@ -1714,6 +1778,16 @@
       const config = await getConfig();
       const state = await getState();
       const settings = getSettings(config);
+      const requireDeveloperAdmin = async () => {
+        const access = await getAccess();
+        if (access.role !== "admin")
+          throw new Error("Developer options are available to robot administrators only.");
+        const enabled = (await firebase.database()
+          .ref(`users/${user.uid}/profile/developerMode`).once("value")).val() === true;
+        if (!enabled)
+          throw new Error("Enable Developer mode in your profile to access these options.");
+        return access;
+      };
       const requireAdminOnlineRobot = async () => {
         const access = await getAccess();
         if (access.role !== "admin") throw new Error("Administrator access is required.");
@@ -1722,7 +1796,7 @@
           throw new Error("Connect to the robot before using this control.");
       };
       if (path === "/api/firmware" && method === "GET") {
-        const access = await getAccess();
+        await requireDeveloperAdmin();
         const storedChannel = (await root.child("firmware/channel").once("value")).val();
         const channel = storedChannel || "release";
         if (!firmwareChannels.includes(channel))
@@ -1730,7 +1804,7 @@
         const lastSeen = Number(state.lastSeen || 0);
         return jsonResponse({
           channel,
-          isAdmin: access.role === "admin",
+          isAdmin: true,
           otaSupported: state.otaSupported === 1,
           firmwareVersion: typeof state.firmwareVersion === "string"
             ? state.firmwareVersion : "unavailable",
@@ -1738,26 +1812,36 @@
           online: lastSeen > 0 && Date.now() - lastSeen < 45000,
         });
       }
+      if (path === "/api/firmware/history" && method === "GET") {
+        await requireDeveloperAdmin();
+        const histories = await Promise.all(
+          firmwareArchiveChannels.map(fetchFirmwareHistory));
+        return jsonResponse({firmwares: histories.flat()});
+      }
       if (path === "/api/firmware/channel" && method === "POST") {
-        const access = await getAccess();
-        if (access.role !== "admin")
-          throw new Error("Administrator access is required.");
+        await requireDeveloperAdmin();
         if (!firmwareChannels.includes(form.channel))
           return errorResponse("Choose release-only or beta-accepted updates.", 400);
         await root.child("firmware/channel").set(form.channel);
         return jsonResponse({ok: true, channel: form.channel});
       }
       if (path === "/api/firmware/check" && method === "POST") {
-        const access = await getAccess();
-        if (access.role !== "admin")
-          throw new Error("Administrator access is required.");
+        await requireDeveloperAdmin();
         const storedChannel = (await root.child("firmware/channel").once("value")).val();
         const channel = storedChannel || "release";
         if (!firmwareChannels.includes(channel))
           throw new Error("Firmware update channel setting is invalid.");
-        return jsonResponse(await checkFirmwareUpdate(state, channel));
+        if (form.channel !== undefined && !firmwareChannels.includes(form.channel))
+          return errorResponse("Choose release or beta firmware.", 400);
+        if (form.channel === "beta" && channel !== "beta")
+          throw new Error("Enable beta firmware before checking for beta updates.");
+        if (form.force !== undefined && form.force !== "1")
+          return errorResponse("Invalid firmware reflash request.", 400);
+        return jsonResponse(await checkFirmwareUpdate(
+          state, channel, form.channel || null, form.force === "1"));
       }
       if (path === "/api/firmware/install" && method === "POST") {
+        await requireDeveloperAdmin();
         await requireAdminOnlineRobot();
         if (state.otaSupported !== 1)
           throw new Error("The connected firmware does not support OTA updates.");
@@ -1765,7 +1849,34 @@
         const channel = storedChannel || "release";
         if (!firmwareChannels.includes(channel))
           throw new Error("Firmware update channel setting is invalid.");
-        const update = await checkFirmwareUpdate(state, channel);
+        if (form.force !== undefined && form.force !== "1")
+          return errorResponse("Invalid firmware reflash request.", 400);
+        if (form.force === "1") {
+          if (!firmwareArchiveChannels.includes(form.channel))
+            return errorResponse("Choose a retained alpha, beta, or release firmware.", 400);
+          const history = await fetchFirmwareHistory(form.channel);
+          const manifest = history.find((item) => item.version === form.version);
+          if (!manifest)
+            throw new Error("The selected firmware is no longer available. Refresh the firmware list.");
+          await sendCommand({
+            type: "updateFirmware",
+            channel: manifest.channel,
+            version: manifest.version,
+          }, 45000, ticket);
+          return jsonResponse({
+            ok: true,
+            available: true,
+            currentVersion: typeof state.firmwareVersion === "string"
+              ? state.firmwareVersion : "unavailable",
+            manifest,
+          }, 202);
+        }
+        if (!firmwareChannels.includes(form.channel) ||
+            (form.channel === "beta" && channel !== "beta")) {
+          throw new Error("Enable the requested firmware channel before installing.");
+        }
+        const update = await checkFirmwareUpdate(
+          state, channel, form.channel);
         if (!update.available || !update.manifest ||
             form.channel !== update.manifest.channel ||
             form.version !== update.manifest.version) {
@@ -1791,8 +1902,7 @@
         await saveConfigPart("settings", {
           robotName: "CHIKO_AP",
           servoIdleSeconds: 30,
-          timezoneOffsetMinutes: 60,
-          daylightOffsetMinutes: 60,
+          timeZone: "Europe/Amsterdam",
           batteryMinVoltage: 3.3,
           maxJointSpeedDegreesPerSecond: 300,
           jointMaxAngles: [90, 90, 90, 90],
@@ -1886,16 +1996,9 @@
       }
       if (path === "/api/time" && method === "POST") {
         const epochMilliseconds = Number(form.epochMilliseconds);
-        const timezoneOffsetMinutes = Number(form.timezoneOffsetMinutes);
-        const daylightOffsetMinutes = Number(form.daylightOffsetMinutes);
-        if (!Number.isFinite(epochMilliseconds) ||
-            !Number.isInteger(timezoneOffsetMinutes) ||
-            !Number.isInteger(daylightOffsetMinutes)) {
+        if (!Number.isFinite(epochMilliseconds)) {
           return errorResponse("Invalid time settings.", 400);
         }
-        await saveConfigPart("settings", {
-          ...settings, timezoneOffsetMinutes, daylightOffsetMinutes,
-        });
         await sendCommand({ type: "syncTime", epochMilliseconds });
         return jsonResponse({ ok: true });
       }
@@ -2098,6 +2201,15 @@
           stationSsid: "",
         });
       }
+      if (path === "/api/developer/settings" && method === "GET") {
+        await requireDeveloperAdmin();
+        return jsonResponse({
+          ...settings,
+          isAdmin: true,
+          robotName: settings.robotName || state.robotName || "CHIKO_AP",
+          servoIdleSupported: state.servoIdleVersion === 1,
+        });
+      }
       if (path === "/api/access" && method === "GET") {
         const access = await getAccess();
         const members = access.role === "admin" ? (await root.child("members").once("value")).val() || {} : {};
@@ -2113,7 +2225,11 @@
         return jsonResponse(await updateRobotData(form.action === "remove" ? "removeMember" : "setMember",
           {email: form.email, uid: form.uid, role: form.role}));
       }
-      if (path === "/api/settings" && method === "POST") {
+      if ((path === "/api/settings" || path === "/api/developer/settings") &&
+          method === "POST") {
+        if (path === "/api/developer/settings") {
+          await requireDeveloperAdmin();
+        }
         const jointMaxAngles = [
           "leftFootMaxAngle", "rightFootMaxAngle",
           "leftLegMaxAngle", "rightLegMaxAngle",
@@ -2127,8 +2243,8 @@
             ? (settings.robotName || state.robotName || "CHIKO_AP") : form.robotName,
           servoIdleSeconds: form.servoIdleSeconds === undefined
             ? settings.servoIdleSeconds : Number(form.servoIdleSeconds),
-          timezoneOffsetMinutes: Number(form.timezoneOffsetMinutes),
-          daylightOffsetMinutes: Number(form.daylightOffsetMinutes),
+          timeZone: form.timeZone === undefined
+            ? settings.timeZone : form.timeZone,
           batteryMinVoltage: Number(form.batteryMinVoltage),
           maxJointSpeedDegreesPerSecond: Number(form.maxJointSpeedDegreesPerSecond),
           jointMaxAngles,
@@ -2146,12 +2262,7 @@
             !/[A-Za-z0-9_-]/.test(nextSettings.robotName) ||
             !Number.isInteger(nextSettings.servoIdleSeconds) ||
             nextSettings.servoIdleSeconds < 1 || nextSettings.servoIdleSeconds > 3600 ||
-            !Number.isInteger(nextSettings.timezoneOffsetMinutes) ||
-            nextSettings.timezoneOffsetMinutes < -720 ||
-            nextSettings.timezoneOffsetMinutes > 840 ||
-            !Number.isInteger(nextSettings.daylightOffsetMinutes) ||
-            nextSettings.daylightOffsetMinutes < -120 ||
-            nextSettings.daylightOffsetMinutes > 120 ||
+            !isValidTimeZone(nextSettings.timeZone) ||
             !Number.isFinite(nextSettings.batteryMinVoltage) ||
             nextSettings.batteryMinVoltage < 2.5 ||
             nextSettings.batteryMinVoltage > 4.2 ||

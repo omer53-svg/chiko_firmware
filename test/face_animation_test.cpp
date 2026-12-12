@@ -11,7 +11,9 @@ int main() {
   PaintedFaceAnimation animation;
   animation.start();
   assert(animation.advance(face, 0) == 0);
+  assert(animation.waitUntilNextFrame(20) == 80);
   assert(animation.advance(face, 99) == PaintedFaceAnimation::WAIT);
+  assert(animation.waitUntilNextFrame(99) == 1);
   assert(animation.advance(face, 100) == 1);
   assert(animation.advance(face, 200) == 2);
   assert(animation.advance(face, 300) == 2);
@@ -55,6 +57,7 @@ int main() {
   face.durations[0] = 100;
   animation.start();
   assert(animation.advance(face, UINT32_MAX - 50) == 0);
+  assert(animation.waitUntilNextFrame(UINT32_MAX - 40) == 90);
   assert(animation.advance(face, 20) == PaintedFaceAnimation::WAIT);
   assert(animation.advance(face, 49) == 0);
   return 0;

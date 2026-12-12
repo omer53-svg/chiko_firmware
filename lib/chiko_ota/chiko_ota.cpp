@@ -31,14 +31,17 @@ bool updatePrepared = false;
 
 bool validChannel(const char* channel) {
   return channel != nullptr &&
-         (strcmp(channel, "release") == 0 || strcmp(channel, "beta") == 0);
+         (strcmp(channel, "alpha") == 0 || strcmp(channel, "beta") == 0 ||
+          strcmp(channel, "release") == 0);
 }
 
 bool validVersion(const char* version, const char* channel) {
-  if (version == nullptr || !validChannel(channel) || strlen(version) != 13 ||
-      version[0] != (strcmp(channel, "release") == 0 ? 'r' : 'b')) {
+  if (version == nullptr || !validChannel(channel) || strlen(version) != 13) {
     return false;
   }
+  const char expectedPrefix = strcmp(channel, "release") == 0
+      ? 'r' : strcmp(channel, "beta") == 0 ? 'b' : 'a';
+  if (version[0] != expectedPrefix) return false;
   for (size_t index = 1; index < 13; ++index) {
     if (version[index] < '0' || version[index] > '9') return false;
   }
@@ -62,12 +65,20 @@ void setUpdateStatus(const char* phase, uint8_t progress, bool active,
   if (shouldPublish) notifyChikoFirebaseStateChanged();
 }
 
-bool fetchManifest(const char* channel, JsonDocument& manifest,
+bool fetchManifest(const char* channel, const char* version,
+                   JsonDocument& manifest,
                    char* error, size_t errorCapacity) {
-  char url[128];
-  snprintf(url, sizeof(url), "%s/%s/manifest.json", FIRMWARE_BASE_URL, channel);
+  ChikoHttpsRequestLock httpsLock;
+  if (!httpsLock.acquired()) {
+    snprintf(error, errorCapacity, "Could not acquire the HTTPS request lock.");
+    return false;
+  }
+  char url[160];
+  snprintf(url, sizeof(url), "%s/%s/%s.json", FIRMWARE_BASE_URL, channel,
+           version);
   WiFiClientSecure client;
-  client.setCACert(getChikoFirebaseRootCa());
+  // Keep OTA transport encrypted, but skip certificate validation intentionally.
+  client.setInsecure();
   HTTPClient http;
   if (!http.begin(client, url)) {
     snprintf(error, errorCapacity, "Could not start secure manifest request.");
@@ -77,14 +88,24 @@ bool fetchManifest(const char* channel, JsonDocument& manifest,
   http.addHeader("Accept-Encoding", "identity");
   const int responseCode = http.GET();
   const int responseSize = http.getSize();
-  if (responseCode != 200 || responseSize <= 0 ||
+  if (responseCode != 200) {
+    chikoLog(LOG_TAG, "Manifest request failed (HTTP %d; heap %u; block %u).",
+             responseCode, static_cast<unsigned>(ESP.getFreeHeap()),
+             static_cast<unsigned>(ESP.getMaxAllocHeap()));
+    http.end();
+    snprintf(error, errorCapacity,
+             "Firmware manifest request failed (HTTP %d).", responseCode);
+    return false;
+  }
+  if (responseSize <= 0 ||
       static_cast<uint32_t>(responseSize) > MAX_MANIFEST_SIZE) {
     http.end();
-    snprintf(error, errorCapacity, "Firmware manifest request failed.");
+    snprintf(error, errorCapacity, "Firmware manifest size is invalid.");
     return false;
   }
   const String body = http.getString();
   http.end();
+  httpsLock.release();
   if (body.length() != static_cast<unsigned>(responseSize) ||
       deserializeJson(manifest, body)) {
     snprintf(error, errorCapacity, "Firmware manifest is invalid.");
@@ -149,11 +170,17 @@ bool downloadAndInstall(const char* channel, const char* version,
     return false;
   }
 
+  ChikoHttpsRequestLock httpsLock;
+  if (!httpsLock.acquired()) {
+    snprintf(error, errorCapacity, "Could not acquire the HTTPS request lock.");
+    return false;
+  }
   char url[160];
   snprintf(url, sizeof(url), "%s/%s/%s.bin", FIRMWARE_BASE_URL, channel,
            version);
   WiFiClientSecure client;
-  client.setCACert(getChikoFirebaseRootCa());
+  // Keep OTA transport encrypted, but skip certificate validation intentionally.
+  client.setInsecure();
   HTTPClient http;
   if (!http.begin(client, url)) {
     snprintf(error, errorCapacity, "Could not start secure firmware download.");
@@ -163,8 +190,16 @@ bool downloadAndInstall(const char* channel, const char* version,
   http.addHeader("Accept-Encoding", "identity");
   const int responseCode = http.GET();
   const int responseSize = http.getSize();
-  if (responseCode != 200 || responseSize < 0 ||
-      static_cast<uint32_t>(responseSize) != imageSize) {
+  if (responseCode != 200) {
+    chikoLog(LOG_TAG, "Firmware request failed (HTTP %d; heap %u; block %u).",
+             responseCode, static_cast<unsigned>(ESP.getFreeHeap()),
+             static_cast<unsigned>(ESP.getMaxAllocHeap()));
+    http.end();
+    snprintf(error, errorCapacity,
+             "Firmware download request failed (HTTP %d).", responseCode);
+    return false;
+  }
+  if (responseSize < 0 || static_cast<uint32_t>(responseSize) != imageSize) {
     http.end();
     snprintf(error, errorCapacity, "Firmware download size did not match.");
     return false;
@@ -234,6 +269,7 @@ bool downloadAndInstall(const char* channel, const char* version,
     taskYIELD();
   }
   http.end();
+  httpsLock.release();
   setUpdateStatus("verifying", 96, true);
   uint8_t digest[32];
   if (mbedtls_sha256_finish(&hash, digest) != 0) {
@@ -283,7 +319,7 @@ void firmwareUpdateTask(void*) {
   char expectedSha256[65] = {};
   setUpdateStatus("preparing", 0, true);
   if (WiFi.status() != WL_CONNECTED ||
-      !fetchManifest(channel, manifest, error, sizeof(error)) ||
+      !fetchManifest(channel, version, manifest, error, sizeof(error)) ||
       !validateManifest(manifest, channel, version, &imageSize,
                         expectedSha256, sizeof(expectedSha256), error,
                         sizeof(error))) {

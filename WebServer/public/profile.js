@@ -5,10 +5,13 @@
   const passwordStatus = document.querySelector("#password-status");
   const passwordNote = document.querySelector("#password-provider-note");
   const profileName = document.querySelector("#profile-screen-name");
+  const developerModeToggle = document.querySelector("#developer-mode-toggle");
+  const developerModeStatus = document.querySelector("#developer-mode-status");
   const avatarPreview = document.querySelector("#profile-avatar-preview");
   const defaultAvatar = window.ChikoAvatar.defaults;
   let user = null;
   let avatar = window.ChikoAvatar.normalize(defaultAvatar);
+  let developerMode = false;
 
   if (!window.firebase || !firebase.apps || firebase.apps.length === 0) {
     setStatus(profileStatus, "The cloud service could not start. Please try again later.", true);
@@ -48,10 +51,40 @@
       profileName.value = typeof profile.screenName === "string"
         ? profile.screenName : displayName(user);
       avatar = window.ChikoAvatar.normalize(profile.avatar);
+      developerMode = profile.developerMode === true;
+      developerModeToggle.checked = developerMode;
+      developerModeToggle.disabled = false;
+      setStatus(developerModeStatus,
+        developerMode ? "Developer mode is enabled." : "Developer mode is disabled.", false);
       window.ChikoAvatar.render(avatarPreview, avatar);
-      dispatchProfile({screenName: profileName.value, avatar});
+      dispatchProfile({screenName: profileName.value, avatar, developerMode});
     } catch (error) {
       setStatus(profileStatus, `Unable to load your profile: ${errorMessage(error)}`, true);
+    }
+  });
+
+  developerModeToggle.addEventListener("change", async () => {
+    if (!user) {
+      developerModeToggle.checked = developerMode;
+      setStatus(developerModeStatus, "Sign in before changing developer mode.", true);
+      return;
+    }
+    const enabled = developerModeToggle.checked;
+    developerModeToggle.disabled = true;
+    const saveButton = profileForm.querySelector("button");
+    saveButton.disabled = true;
+    try {
+      await firebase.database().ref(`users/${user.uid}/profile/developerMode`).set(enabled);
+      developerMode = enabled;
+      setStatus(developerModeStatus,
+        enabled ? "Developer mode enabled." : "Developer mode disabled.", false);
+    } catch (error) {
+      developerModeToggle.checked = developerMode;
+      setStatus(developerModeStatus,
+        `Unable to change developer mode: ${errorMessage(error)}`, true);
+    } finally {
+      developerModeToggle.disabled = false;
+      saveButton.disabled = false;
     }
   });
 
@@ -69,7 +102,9 @@
     const button = profileForm.querySelector("button");
     button.disabled = true;
     try {
-      const profile = {screenName, avatar: window.ChikoAvatar.normalize(avatar)};
+      const profile = {
+        screenName, avatar: window.ChikoAvatar.normalize(avatar), developerMode,
+      };
       await firebase.database().ref(`users/${user.uid}/profile`).set(profile);
       profileName.value = screenName;
       avatar = profile.avatar;

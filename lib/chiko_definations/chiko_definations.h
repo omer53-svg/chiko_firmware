@@ -25,10 +25,6 @@ const char wifi_PASS[] = "1234567890";
 #define BATTERY_CHECK_INTERVAL_MS 1000 // Check battery every 1 seconds
 #define BATTERY_AVERAGE_SAMPLES 10
 
-#define GMT_OFFSET_SEC          3600L // +1h
-#define DAY_LIGHT_OFFSET_SEC    3600 // One hour
-
-
 enum LEDStates {
   LED_OFF,
   LED_ON_SOLID,

@@ -30,12 +30,12 @@ int main() {
   assert(std::strcmp(settings.stationSsid, "my-network") == 0);
   assert(std::strcmp(settings.stationPassword, "my-password") == 0);
   assert(std::strcmp(settings.apPassword, "ap-password") == 0);
-  assert(settings.timezoneOffsetMinutes == 120);
+  assert(std::strcmp(settings.timeZone, "Asia/Jerusalem") == 0);
   assert(settings.jointMaxAngles[3] == 80);
   assert(settings.servoIdleSeconds == 30);
   assert(settings.powerButtonOffHoldSeconds == 9);
   assert(settings.powerButtonOnHoldSeconds == 1);
-  assert(storedSettings[0] == 6);
+  assert(storedSettings[0] == 7);
   settings.servoIdleSeconds = 3600;
   assert(saveChikoSettings(&settings));
   assert(initializeChikoSettings());
@@ -68,7 +68,35 @@ int main() {
   assert(settings.powerButtonOffHoldSeconds == 8);
   assert(settings.powerButtonOnHoldSeconds == 1);
   assert(settings.servoIdleSeconds == 60);
-  assert(storedSettings[0] == 6);
+  assert(storedSettings[0] == 7);
+
+  LegacyStoredSettingsV6 legacyV6 = {};
+  legacyV6.version = 6;
+  std::strcpy(legacyV6.settings.robotName, "V6");
+  std::strcpy(legacyV6.settings.apPassword, "ap-password");
+  std::strcpy(legacyV6.settings.stationSsid, "my-network");
+  std::strcpy(legacyV6.settings.stationPassword, "my-password");
+  legacyV6.settings.timezoneOffsetMinutes = 60;
+  legacyV6.settings.daylightOffsetMinutes = 60;
+  legacyV6.settings.batteryMinVoltage = 3.3f;
+  legacyV6.settings.maxJointSpeedDegreesPerSecond = 300;
+  std::memset(legacyV6.settings.jointMaxAngles, 90, 4);
+  legacyV6.settings.wifiBootMode = CHIKO_WIFI_BOOT_STATION;
+  legacyV6.settings.captivePortalEnabled = 1;
+  legacyV6.settings.powerButtonStopEnabled = 1;
+  legacyV6.settings.powerButtonSleepEnabled = 1;
+  legacyV6.settings.powerButtonOffHoldSeconds = 6;
+  legacyV6.settings.powerButtonOnHoldSeconds = 1;
+  legacyV6.settings.servoIdleSeconds = 45;
+  const auto* v6bytes = reinterpret_cast<const unsigned char*>(&legacyV6);
+  storedSettings.assign(v6bytes, v6bytes + sizeof(legacyV6));
+  assert(initializeChikoSettings());
+  assert(getChikoSettings(&settings));
+  assert(std::strcmp(settings.robotName, "V6") == 0);
+  assert(std::strcmp(settings.timeZone, "Europe/Amsterdam") == 0);
+  assert(settings.powerButtonOffHoldSeconds == 6);
+  assert(settings.servoIdleSeconds == 45);
+  assert(storedSettings[0] == 7);
 
   legacy.version = 3;
   legacy.settings.maxJointSpeedDegreesPerSecond = 50;
@@ -114,6 +142,7 @@ int main() {
   assert(getChikoSettings(&settings));
   assert(settings.powerButtonOffHoldSeconds == 3);
   assert(settings.powerButtonOnHoldSeconds == 1);
+  assert(std::strcmp(settings.timeZone, "Europe/Amsterdam") == 0);
   std::strcpy(settings.robotName, "Custom Robot");
   std::strcpy(settings.apPassword, "saved-ap-password");
   std::strcpy(settings.stationSsid, "saved-network");
@@ -126,6 +155,7 @@ int main() {
   assert(std::strcmp(settings.apPassword, "saved-ap-password") == 0);
   assert(std::strcmp(settings.stationSsid, "saved-network") == 0);
   assert(std::strcmp(settings.stationPassword, "saved-network-password") == 0);
+  assert(std::strcmp(settings.timeZone, "Europe/Amsterdam") == 0);
   assert(settings.powerButtonOffHoldSeconds == 3);
   assert(settings.powerButtonOnHoldSeconds == 1);
 }
